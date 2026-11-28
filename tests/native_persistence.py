@@ -13,7 +13,11 @@ import qemu_smoke
 
 def ready(console):
     qemu_smoke.require(r'MOOS_N2_TEST_STATUS=READY', console, 'ready persistent state')
-    qemu_smoke.require(r'MOOS_N2_TEST_MOUNT=ext4:.*\brw\b', console, 'writable mounted DATA')
+    mount_match = re.search(r'MOOS_N2_TEST_MOUNT=ext4:([^\r\n]+)', console)
+    assert mount_match, 'missing writable mounted DATA'
+    mount_options = set(mount_match.group(1).split(','))
+    for required in ('rw', 'nodev', 'nosuid', 'noexec'):
+        assert required in mount_options, f'writable DATA mount missing {required}: {mount_match.group(1)}'
     identity = re.search(r'MOOS_N2_TEST_ID=([0-9a-f-]{36})', console).group(1)
     return identity
 

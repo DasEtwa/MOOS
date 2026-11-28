@@ -2,6 +2,7 @@
 """Real degraded boot boundaries; damaged DATA is never formatted or rewritten."""
 import argparse
 from pathlib import Path
+import re
 import subprocess
 
 import native_boot
@@ -62,7 +63,7 @@ def main():
                         import native_disk
                         system = disk.extract('SYSTEM_A')
                         hook = native_disk.fs_read(args.debugfs, system, '/etc/init.d/S20moos-state')
-                        line = b'mount -o remount,rw "$STATE" || blocked \'DATA cannot become writable\'\n'
+                        line = b"mount_flags_ok rw || blocked 'DATA mount flags unsafe'\n"
                         assert hook.count(line) == 1
                         fault_hook = disk.workspace / 'fault-hook.sh'
                         fault_hook.write_bytes(hook.replace(line, line + b'false # test-only failure after rw\n'))
@@ -73,7 +74,11 @@ def main():
                 identity = disk.read_state('/identity/installation-id') if fault in ['invalid-identity-links', 'invalid-identity-text', 'failure-after-rw'] else None
                 console = disk.boot(qemu=args.qemu)
                 qemu_smoke.require(r'MOOS_N2_TEST_STATUS=BLOCKED', console, fault + ' blocks state')
-                qemu_smoke.require(r'MOOS_N2_TEST_MOUNT=(ext4|tmpfs):.*\bro\b', console, fault + ' readonly state path')
+                mount_match = re.search(r'MOOS_N2_TEST_MOUNT=(ext4|tmpfs):([^\r\n]+)', console)
+                assert mount_match, fault + ' missing readonly state path'
+                mount_options = set(mount_match.group(2).split(','))
+                for required in ('ro', 'nodev', 'nosuid', 'noexec'):
+                    assert required in mount_options, f'{fault} state mount missing {required}: {mount_match.group(2)}'
                 if fault != 'failure-after-rw' and disk.data_digest() != before:
                     raise AssertionError(fault + ' modified/reformatted DATA')
                 if identity is not None and disk.read_state('/identity/installation-id') != identity:

@@ -2,9 +2,9 @@ name: Host and guest policy
 
 on:
   push:
-    paths: ['host/**', 'scripts/**', 'systemd/**', 'configs/**', 'system/**', 'patches/**', 'tests/**', '.github/**']
+    paths: ['host/**', 'scripts/**', 'systemd/**', 'configs/**', 'system/**', 'patches/**', 'tests/**', '.github/**', 'docs/**', '*.md', '**/*.md']
   pull_request:
-    paths: ['host/**', 'scripts/**', 'systemd/**', 'configs/**', 'system/**', 'patches/**', 'tests/**', '.github/**']
+    paths: ['host/**', 'scripts/**', 'systemd/**', 'configs/**', 'system/**', 'patches/**', 'tests/**', '.github/**', 'docs/**', '*.md', '**/*.md']
   workflow_dispatch:
 
 permissions:
