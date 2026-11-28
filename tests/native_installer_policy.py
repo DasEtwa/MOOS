@@ -5,10 +5,14 @@ import importlib.util
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import native_safe_output
 import native_boot
+import native_installer
+from native_test_disk import DisposableDisk
 
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('installer_runner',ROOT/'scripts/run-native-installer-qemu.py')
@@ -18,6 +22,51 @@ payload=importlib.util.module_from_spec(payload_spec);payload_spec.loader.exec_m
 
 
 class InstallerPolicy(unittest.TestCase):
+    def test_installed_probes_forward_explicit_qemu_and_firmware(self):
+        calls = []
+
+        class FakeSession:
+            def __init__(self, arguments):
+                calls.append(arguments)
+
+            def read_until(self, pattern, timeout):
+                return 'MOOS Native disk boot (GRUB)\nMOOS_N2_TEST_STATUS=READY\n'
+
+            def wait_for_exit(self, timeout):
+                return 0
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory(prefix='moos-probe-options-') as directory:
+            workspace = Path(directory)
+            image = workspace / 'disk.img'
+            image.write_bytes(b'disposable fixture')
+            image.chmod(0o600)
+            code, variables = workspace / 'code.fd', workspace / 'vars.fd'
+            code.write_bytes(b'firmware code')
+            variables.write_bytes(b'firmware variables')
+            qemu = workspace / 'qemu-system-x86_64'
+            probe = DisposableDisk.__new__(DisposableDisk)
+            probe.workspace, probe.image = workspace, image
+            args = SimpleNamespace(boot='bios', qemu=qemu,
+                                   uefi_code=None, uefi_vars=None)
+            with patch.object(native_boot, 'NativeSession', FakeSession):
+                native_installer.boot_probe(probe, args)
+                args.boot, args.uefi_code, args.uefi_vars = 'uefi', code, variables
+                native_installer.boot_probe(probe, args)
+                args.boot, args.qemu, args.uefi_code, args.uefi_vars = 'bios', None, None, None
+                native_installer.boot_probe(probe, args)
+
+        self.assertEqual(calls, [
+            ['--test-writable-copy', str(workspace), '--boot', 'bios',
+             '--qemu', str(qemu)],
+            ['--test-writable-copy', str(workspace), '--boot', 'uefi',
+             '--qemu', str(qemu), '--uefi-code', str(code),
+             '--uefi-vars', str(variables)],
+            ['--test-writable-copy', str(workspace), '--boot', 'bios'],
+        ])
+
     def test_writable_targets_reject_devices_links_source_and_canonical(self):
         with tempfile.TemporaryDirectory(prefix='moos-native-installer-',dir='/tmp') as directory:
             workspace=Path(directory)

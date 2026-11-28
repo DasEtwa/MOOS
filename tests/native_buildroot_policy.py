@@ -33,18 +33,36 @@ class BuildrootPolicy(unittest.TestCase):
             run('git', '-C', str(repo), 'commit', '-qm', 'base')
             (repo / 'tracked').write_text('expected\n')
             patch = run('git', '-C', str(repo), 'diff', '--', 'tracked').stdout
-            (patches / '0001-expected.patch').write_text(patch)
+            patch_file = patches / '0001-expected.patch'
+            patch_file.write_text(patch)
             run('git', '-C', str(repo), 'restore', 'tracked')
 
+            def reject_untracked_before_patch_work(expected_tracked):
+                untracked = repo / 'untracked'
+                untracked.write_text('attacker-controlled\n')
+                listed = run('git', '-C', str(repo), 'ls-files', '--others',
+                             '--exclude-standard').stdout.splitlines()
+                self.assertIn('untracked', listed)
+                # An invalid patch distinguishes rejection before validation from
+                # rejection after a failed apply/check. A valid patch also proves
+                # the clean branch never mutates the tracked input on rejection.
+                for declared_patch in (patch, 'invalid patch\n'):
+                    patch_file.write_text(declared_patch)
+                    rejected = run('sh', str(PREPARE), str(repo), str(patches), check=False)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertIn('untracked Buildroot inputs', rejected.stderr)
+                    self.assertEqual((repo / 'tracked').read_text(), expected_tracked)
+                    self.assertEqual(untracked.read_text(), 'attacker-controlled\n')
+                patch_file.write_text(patch)
+                untracked.unlink()
+
+            with self.subTest(tree='pristine'):
+                reject_untracked_before_patch_work('base\n')
             run('sh', str(PREPARE), str(repo), str(patches))
             self.assertEqual((repo / 'tracked').read_text(), 'expected\n')
+            with self.subTest(tree='declared patch applied'):
+                reject_untracked_before_patch_work('expected\n')
             run('sh', str(PREPARE), str(repo), str(patches))
-
-            (repo / 'untracked').write_text('attacker-controlled\n')
-            rejected = run('sh', str(PREPARE), str(repo), str(patches), check=False)
-            self.assertNotEqual(rejected.returncode, 0)
-            self.assertIn('untracked Buildroot inputs', rejected.stderr)
-            (repo / 'untracked').unlink()
 
             (repo / 'ignored-input').write_text('attacker-controlled\n')
             rejected = run('sh', str(PREPARE), str(repo), str(patches), check=False)

@@ -39,6 +39,11 @@ class InstallerSession(qemu_smoke.QemuSession):
         return self.read_until(r'installer> ',300)
 
 
+def boot_probe(probe, args):
+    return probe.boot(boot=args.boot, qemu=args.qemu,
+                      code=args.uefi_code, variables=args.uefi_vars)
+
+
 def boot_installed(image, firmware):
     parts=native_disk.read_gpt(image,installed=True)
     debugfs=ROOT/'output/native/host/sbin/debugfs'
@@ -135,8 +140,7 @@ def main():
             # Existing offline bounded probe/marker mechanism on private copies.
             with DisposableDisk(a,ROOT/'output/native/host/sbin/debugfs',installed=True) as probe:
                 probe.install_probe()
-                options=dict(boot=args.boot,code=args.uefi_code,variables=args.uefi_vars)
-                identity=native_persistence.ready(probe.boot(**options))
+                identity=native_persistence.ready(boot_probe(probe,args))
                 marker=probe.workspace/'marker'
                 marker.write_text('native-n3-preserve-marker\n')
                 probe.edit_fs('DATA',[f'write {marker} /config/persistence-marker','set_inode_field /config/persistence-marker mode 0100600'])
@@ -162,7 +166,7 @@ def main():
             assert native_boot.digest(b)==b_before
             boot_installed(a,firmware)
             with DisposableDisk(a,ROOT/'output/native/host/sbin/debugfs',installed=True) as probe:
-                probe.install_probe();output=probe.boot(**options)
+                probe.install_probe();output=boot_probe(probe,args)
                 assert native_persistence.ready(output)==identity
                 qemu_smoke.require('MOOS_N2_TEST_MARKER=native-n3-preserve-marker',output,'preserved marker')
             # Retain acceptance logs/images as generated artifacts only.

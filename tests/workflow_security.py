@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Static GitHub Actions least-privilege and Native host-device policy gate."""
 from pathlib import Path
+import ast
 import os
 import re
+import shlex
 import stat
 import subprocess
 import unittest
@@ -11,6 +13,62 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class WorkflowSecurity(unittest.TestCase):
+    def installer_commands(self, text, job_name):
+        """Read direct installer commands from unconditional steps in one job."""
+        # A custom default shell can remove Actions' fail-fast behavior.
+        self.assertNotRegex(text, r'(?m)^defaults:')
+        jobs = text.split('\njobs:', 1)[1]
+        job = re.search(
+            rf'(?ms)^  {re.escape(job_name)}:\s*\n(.*?)(?=^  [\w-]+:\s*$|\Z)',
+            jobs,
+        )
+        self.assertIsNotNone(job, job_name)
+        job = job.group(1)
+        self.assertNotRegex(job, r'(?m)^    (?:if|continue-on-error|defaults):')
+        scripts = {
+            'tests/native_installer.py', 'tests/native_installer_multidisk.py',
+            'tests/native_installer_clone_negative.py', 'tests/native_installer_negative.py',
+        }
+        commands = []
+        for step in re.split(r'(?m)^      - ', job)[1:]:
+            lines = step.splitlines()
+            for index, line in enumerate(lines):
+                match = re.fullmatch(r'        run: (.+)', line)
+                if not match:
+                    continue
+                if match.group(1) == '|':
+                    run_lines = []
+                    for run_line in lines[index + 1:]:
+                        if run_line and not run_line.startswith('          '):
+                            break
+                        run_lines.append(run_line.strip())
+                else:
+                    run_lines = [match.group(1)]
+                parsed = [shlex.split(item, comments=True) for item in run_lines if item.strip()]
+                parsed = [item for item in parsed if item]
+                if not any(len(item) >= 2 and item[0] == 'python3'
+                           and item[1] in scripts for item in parsed):
+                    continue
+                self.assertNotRegex(step, r'(?m)^        (?:if|continue-on-error|shell):')
+                for item in parsed:
+                    self.assertGreaterEqual(len(item), 2)
+                    self.assertEqual(item[0], 'python3')
+                    self.assertIn(item[1], scripts)
+                    self.assertEqual(len(item[2:]) % 2, 0, item)
+                    args = dict(zip(item[2::2], item[3::2]))
+                    self.assertEqual(len(args) * 2, len(item[2:]), item)
+                    self.assertTrue(all(re.fullmatch(r'[\w./-]+', value)
+                                        for value in args.values()), item)
+                    expected = {'--qemu'}
+                    if item[1] != 'tests/native_installer_negative.py':
+                        expected.add('--boot')
+                        self.assertIn(args.get('--boot'), {'bios', 'uefi'}, item)
+                        if args['--boot'] == 'uefi':
+                            expected.update({'--uefi-code', '--uefi-vars'})
+                    self.assertEqual(set(args), expected, item)
+                    commands.append((item[1], args.get('--boot')))
+        return commands
+
     def test_actions_are_immutable_and_untrusted_prs_are_read_only(self):
         for workflow in (ROOT / '.github/workflows').glob('*.yml'):
             text = workflow.read_text()
@@ -38,17 +96,44 @@ class WorkflowSecurity(unittest.TestCase):
             'native-reproducibility.yml',
         ]:
             text = (ROOT / '.github/workflows' / name).read_text()
-            self.assertIn("'scripts/build.sh'", text, name)
-            self.assertIn("'scripts/prepare-buildroot-tree.sh'", text, name)
-            self.assertIn("'scripts/clean-buildroot-git-cache.sh'", text, name)
+            triggers = re.search(
+                r'(?ms)^on:[ \t]*\n(.*?)(?=^[\w-]+:[ \t]*(?:\n|$)|\Z)', text
+            )
+            self.assertIsNotNone(triggers, name)
+            event = re.search(r'(?m)^  pull_request:[ \t]*\n((?:^    .*\n|^\n)*)',
+                              triggers.group(1))
+            self.assertIsNotNone(event, name)
+            paths = re.search(r'(?m)^    paths: (\[[^\n]*\])\s*$', event.group(1))
+            self.assertIsNotNone(paths, name)
+            patterns = ast.literal_eval(paths.group(1))
+            # Do not approximate Actions' ordered negative-glob semantics.
+            self.assertFalse(any(pattern.startswith('!') for pattern in patterns), name)
+            for path in ['scripts/build.sh', 'scripts/prepare-buildroot-tree.sh',
+                         'scripts/clean-buildroot-git-cache.sh']:
+                self.assertIn(path, patterns, name)
 
     def test_both_base_installs_exist_before_multidisk_acceptance(self):
         text = (ROOT / '.github/workflows/native-installer-e2e.yml').read_text()
-        bios_install = text.index('native_installer.py --boot bios')
-        uefi_install = text.index('native_installer.py --boot uefi')
-        first_multidisk = text.index('native_installer_multidisk.py')
-        self.assertLess(bios_install, first_multidisk)
-        self.assertLess(uefi_install, first_multidisk)
+        commands = self.installer_commands(text, 'bios-uefi')
+        installs = [('tests/native_installer.py', mode) for mode in ('bios', 'uefi')]
+        consumers = [(script, mode)
+                     for script in ('tests/native_installer_multidisk.py',
+                                    'tests/native_installer_clone_negative.py')
+                     for mode in ('bios', 'uefi')]
+        for command in installs + consumers:
+            self.assertEqual(commands.count(command), 1, command)
+        for install in installs:
+            for consumer in consumers:
+                self.assertLess(commands.index(install), commands.index(consumer))
+
+    def test_adversarial_negative_has_a_bios_install_first(self):
+        text = (ROOT / '.github/workflows/native-installer-adversarial.yml').read_text()
+        commands = self.installer_commands(text, 'negative')
+        install = ('tests/native_installer.py', 'bios')
+        negative = ('tests/native_installer_negative.py', None)
+        self.assertEqual(commands.count(install), 1)
+        self.assertEqual(commands.count(negative), 1)
+        self.assertLess(commands.index(install), commands.index(negative))
 
     def test_policy_checks_committed_diff_and_generated_boundaries(self):
         text = (ROOT / '.github/workflows/native-security-policy.yml').read_text()
