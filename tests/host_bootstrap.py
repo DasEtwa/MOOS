@@ -35,6 +35,7 @@ def load(name, path):
 
 cli = load('bootstrap_test_cli', ROOT / 'scripts/moos')
 builder = load('bootstrap_test_builder', ROOT / 'scripts/build-host-package.py')
+admin_builder = load('bootstrap_test_admin_builder', ROOT / 'scripts/build-admin-release.py')
 admin_tests = load('bootstrap_admin_tests', ROOT / 'tests/admin_release.py')
 import moos_admin_installer as admin
 from moos_verification import (  # noqa: E402
@@ -208,13 +209,19 @@ class FilesystemTests(unittest.TestCase):
             def same_legacy(left, right, uid):
                 return all((left / name).read_bytes() == (right / name).read_bytes()
                            for name in admin.LEGACY_RELEASE_MEMBERS)
-            fake=SimpleNamespace(CURRENT_LINK=pointer,ROLLBACK_LINK=root/'rollback',
+            fake_verifier=SimpleNamespace(
+                 ARTIFACT_ADMIN_RELEASE='ADMIN_RELEASE',
+                 ROLE_ADMIN_RELEASE='ADMIN_RELEASE',
+                 PROVENANCE_PACKAGE_MEMBERSHIP='packageMembership',
+                 MANIFEST_NAME='moos-manifest.json',
+                 STATUS_VALID='VALID',
+                 VerificationPolicy=SimpleNamespace,
+                 verify_archive_manifest=lambda *a, **k: SimpleNamespace(manifest='VALID', integrity='VALID', policy='ACCEPT', issues=()))
+            fake=SimpleNamespace(RELEASE_ROOT=releases,CURRENT_LINK=pointer,ROLLBACK_LINK=root/'rollback',
                  RELEASE_MEMBERS=admin.LEGACY_RELEASE_MEMBERS,_linked_release_target=lambda *a:current,
+                 load_verification_module=lambda: fake_verifier,
                  extract_authenticated_bundle=lambda bundle, destination: admin.extract_authenticated_bundle(bundle, destination, allow_legacy=True),
                  _same_release=same_legacy,
-                 verify_archive_manifest=lambda *a, **k: SimpleNamespace(manifest='VALID', integrity='VALID', policy='ACCEPT', issues=()),
-                 VerificationPolicy=SimpleNamespace,
-                 PROVENANCE_PACKAGE_MEMBERSHIP='packageMembership',
                  activate_extracted_release=lambda *a,**k:self.fail('repeat must not activate/prune'))
             data=manifest();data['files']['admin.tar']=digest
             real_temp=tempfile.TemporaryDirectory
@@ -238,6 +245,90 @@ class FilesystemTests(unittest.TestCase):
             with patch.object(setup,'ensure_dir'),patch.object(setup,'exact_tree',side_effect=setup.SetupError('unsafe root')), \
                  patch.object(Path,'lstat',autospec=True,side_effect=metadata):
                 with self.assertRaises(setup.SetupError):setup.prepare_release(data,fake,payload)
+
+    def test_prepare_release_uses_real_admin_loader_and_verifier(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'source'
+            admin_tests.copy_release_source(source)
+            payload = root / 'payload'
+            payload.mkdir()
+            bundle = payload / 'admin.tar'
+            digest = admin_builder.build_bundle(source, bundle, version='1.2.3')
+            releases = root / 'releases'
+            releases.mkdir()
+            pointer = root / 'current'
+            rollback = root / 'rollback'
+            data = manifest()
+            data['files']['admin.tar'] = digest
+
+            # Production default path and trust checks remain enforced when not overridden.
+            with patch.object(setup, 'ensure_dir'), \
+                 patch.object(admin, 'RELEASE_ROOT', releases), \
+                 patch.object(admin, 'CURRENT_LINK', pointer), \
+                 patch.object(admin, 'ROLLBACK_LINK', rollback), \
+                 patch.object(admin, '_require_root_owned_file', side_effect=admin.InstallError('unsafe verification module')):
+                with self.assertRaises(admin.InstallError):
+                    setup.prepare_release(data, admin, payload)
+
+            # Real admin module + real verification module loaded through load_verification_module().
+            real_loader = admin.load_verification_module
+            loader_calls = []
+            def test_loader(*args, **kwargs):
+                loader_calls.append((args, kwargs))
+                return real_loader(ROOT / 'host/moos_verification.py', require_trusted=False)
+
+            with patch.object(setup, 'ensure_dir'), \
+                 patch.object(admin, 'RELEASE_ROOT', releases), \
+                 patch.object(admin, 'CURRENT_LINK', pointer), \
+                 patch.object(admin, 'ROLLBACK_LINK', rollback), \
+                 patch.object(admin, 'load_verification_module', side_effect=test_loader):
+                activated = setup.prepare_release(data, admin, payload)
+
+            self.assertEqual(loader_calls, [((), {})])
+            self.assertEqual(activated, releases / digest)
+            self.assertEqual(pointer.resolve(strict=True), activated)
+            self.assertTrue((activated / 'scripts/setup-control-plane.sh').is_file())
+
+            # Repeat with the real admin + real verifier reuses the active release.
+            actual_lstat = Path.lstat
+            def pointer_uid_zero(path):
+                st = actual_lstat(path)
+                if path == pointer:
+                    fields = list(st)
+                    fields[4] = 0
+                    return os.stat_result(fields)
+                return st
+
+            original_tree = setup.exact_tree
+            real_same = admin._same_release
+            with patch.object(setup, 'ensure_dir'), \
+                 patch.object(setup, 'exact_tree', side_effect=lambda p, n: original_tree(p, n, check=lambda *a, **k: None)), \
+                 patch.object(Path, 'lstat', autospec=True, side_effect=pointer_uid_zero), \
+                 patch.object(admin, 'RELEASE_ROOT', releases), \
+                 patch.object(admin, 'CURRENT_LINK', pointer), \
+                 patch.object(admin, 'ROLLBACK_LINK', rollback), \
+                 patch.object(admin, 'load_verification_module', side_effect=test_loader), \
+                 patch.object(admin, '_same_release', side_effect=lambda left, right, uid: real_same(left, right, os.geteuid())), \
+                 patch.object(admin, 'activate_extracted_release', side_effect=AssertionError('repeat must not activate')):
+                self.assertEqual(setup.prepare_release(data, admin, payload), activated)
+
+            # Real verifier rejects a manifest-less or invalid admin archive.
+            bad_payload = root / 'bad-payload'
+            bad_payload.mkdir()
+            legacy_fixture = ROOT / 'tests/fixtures/moos-admin-release-v1.tar'
+            shutil.copy2(legacy_fixture, bad_payload / 'admin.tar')
+            bad_data = manifest()
+            bad_data['files']['admin.tar'] = hashlib.sha256(legacy_fixture.read_bytes()).hexdigest()
+            pointer.unlink()
+            with patch.object(setup, 'ensure_dir'), \
+                 patch.object(admin, 'RELEASE_ROOT', releases), \
+                 patch.object(admin, 'CURRENT_LINK', pointer), \
+                 patch.object(admin, 'ROLLBACK_LINK', rollback), \
+                 patch.object(admin, 'load_verification_module', side_effect=test_loader):
+                with self.assertRaises(setup.SetupError) as error:
+                    setup.prepare_release(bad_data, admin, bad_payload)
+            self.assertIn('Administrator payload manifest is invalid:', str(error.exception))
 
     def test_canonical_versions(self):
         for version in ('01.2.3','1.02.3','1.2.03'):

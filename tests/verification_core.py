@@ -8,10 +8,14 @@ import io
 import json
 import os
 import shutil
+import stat
 import sys
 import tarfile
 import tempfile
+import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,6 +112,193 @@ def raw_archive(entries):
                     info.linkname = "target"
             archive.addfile(info, io.BytesIO(item[1]) if info.isfile() else None)
     return output.getvalue()
+
+
+def test_directory_integrity(root: Path) -> None:
+    payload = b"original directory payload"
+    manifest = sample_manifest(files={"payload": payload})
+
+    def directory(name: str, data: bytes | None = payload) -> Path:
+        artifact = root / name
+        artifact.mkdir()
+        if data is not None:
+            (artifact / "payload").write_bytes(data)
+        return artifact
+
+    good = directory("directory-good")
+    (good / MANIFEST_NAME).write_bytes(canonical_manifest_bytes(manifest))
+    valid = verification.verify_directory_integrity(good, manifest)
+    assert valid.valid and valid.checked_files == 1, valid
+    empty_manifest = sample_manifest(files={"payload": b""})
+    assert verification.verify_directory_integrity(directory("directory-empty", b""), empty_manifest).valid
+
+    # A directory result cannot turn external package membership into a
+    # locally authenticated signature, and missing authentication must stop
+    # before checking payload bytes.
+    package = verification.verify_directory_artifact(good, provenance=PROVENANCE_PACKAGE_MEMBERSHIP)
+    assert package.result == RESULT_INTEGRITY_ONLY, package.as_dict()
+    assert package.signature == "NOT_PRESENT"
+    assert package.provenance == PROVENANCE_PACKAGE_MEMBERSHIP
+    with patch.object(verification, "verify_directory_integrity", side_effect=AssertionError("payload checked")):
+        unauthenticated = verification.verify_directory_artifact(good)
+    assert unauthenticated.result == RESULT_REJECTED
+    assert unauthenticated.integrity == "NOT_CHECKED"
+
+    signature_path = root / "directory-signature"
+    signature_path.write_bytes(b"invalid signature")
+    trust = SimpleNamespace(public_key=lambda role: b"public key")
+    invalid = SignatureReport(STATUS_INVALID, "signatureMismatch", "invalid signature")
+    with patch.object(verification, "verify_detached_signature_bytes", return_value=invalid), \
+         patch.object(verification, "verify_directory_integrity", side_effect=AssertionError("payload checked")):
+        unauthenticated = verification.verify_directory_artifact(good, signature_path=signature_path, trust=trust)
+    assert unauthenticated.result == RESULT_REJECTED
+    assert unauthenticated.integrity == "NOT_CHECKED"
+
+    assert verification.verify_directory_integrity(directory("directory-short", payload[:-1]), manifest).code == "sizeMismatch"
+    assert not verification.verify_directory_integrity(directory("directory-long", payload + b"x"), manifest).valid
+    assert verification.verify_directory_integrity(directory("directory-bad-hash", b"x" * len(payload)), manifest).code == "hashMismatch"
+    assert verification.verify_directory_integrity(directory("directory-missing", None), manifest).code == "memberSet"
+    incomplete_manifest = sample_manifest(files={"payload": payload, "missing": b"required"})
+    incomplete = directory("directory-missing-and-bad", b"x" * len(payload))
+    assert verification.verify_directory_integrity(incomplete, incomplete_manifest).code == "memberSet"
+    extra = directory("directory-extra")
+    (extra / "unexpected").write_bytes(b"extra")
+    assert verification.verify_directory_integrity(extra, manifest).code == "unexpectedFile"
+    (good / PACKAGE_MANIFEST_NAME).write_bytes(b"ambiguous")
+    assert verification.verify_directory_integrity(good, manifest, manifest_names=(MANIFEST_NAME,)).code == "unexpectedFile"
+
+    for name in ("../escape", "/absolute", "a//b", "a/./b", "a/../b", "a\\b"):
+        try:
+            sample_manifest(files={name: b"unsafe"})
+        except ManifestError:
+            pass
+        else:
+            raise AssertionError(f"unsafe manifest path was accepted: {name}")
+
+    symbolic = directory("directory-symlink", None)
+    (symbolic / "payload").symlink_to(good / "payload")
+    assert verification.verify_directory_integrity(symbolic, manifest).code == "unsafeFile"
+    linked = directory("directory-hardlink", None)
+    os.link(good / "payload", linked / "payload")
+    assert verification.verify_directory_integrity(linked, manifest).code == "unsafeFile"
+    special = directory("directory-fifo", None)
+    os.mkfifo(special / "payload")
+    assert verification.verify_directory_integrity(special, manifest).code == "unsafeFile"
+
+    nested_manifest = sample_manifest(files={"nested/payload": payload})
+    linked_directory = directory("directory-linked-parent", None)
+    (linked_directory / "nested").symlink_to(good, target_is_directory=True)
+    assert verification.verify_directory_integrity(linked_directory, nested_manifest).code == "unsafeDirectory"
+    unsafe_directory = directory("directory-unsafe-parent", None)
+    (unsafe_directory / "nested").mkdir()
+    (unsafe_directory / "nested/payload").write_bytes(payload)
+    real_lstat = Path.lstat
+
+    def group_writable(path, *args, **kwargs):
+        metadata = real_lstat(path, *args, **kwargs)
+        if path == unsafe_directory / "nested":
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o777)
+        return metadata
+
+    with patch.object(Path, "lstat", group_writable):
+        assert verification.verify_directory_integrity(unsafe_directory, nested_manifest).code == "unsafeDirectory"
+
+    # Replace an already-lstat'ed member just before open.  The opened object
+    # still has to pass O_NOFOLLOW and the descriptor's single-link check.
+    raced_link = directory("directory-raced-symlink")
+    raced_path = raced_link / "payload"
+    real_open = os.open
+    saw_nofollow = False
+
+    def replace_with_symlink(path, flags, *args, **kwargs):
+        nonlocal saw_nofollow
+        if Path(path) == raced_path:
+            saw_nofollow = bool(flags & os.O_NOFOLLOW)
+            raced_path.unlink()
+            raced_path.symlink_to(good / "payload")
+        return real_open(path, flags, *args, **kwargs)
+
+    with patch.object(verification.os, "open", replace_with_symlink):
+        assert verification.verify_directory_integrity(raced_link, manifest).code == "read"
+    assert saw_nofollow
+
+    raced_hardlink = directory("directory-raced-hardlink")
+    raced_hard_path = raced_hardlink / "payload"
+    race_alias = root / "raced-hardlink-alias"
+
+    def add_hardlink(path, flags, *args, **kwargs):
+        if Path(path) == raced_hard_path:
+            os.link(raced_hard_path, race_alias)
+        return real_open(path, flags, *args, **kwargs)
+
+    with patch.object(verification.os, "open", add_hardlink):
+        assert verification.verify_directory_integrity(raced_hardlink, manifest).code == "unsafeInput"
+
+    # Mutation after a chunk was read must not be accepted even when its
+    # originally read bytes would otherwise match the manifest.
+    changed = directory("directory-changed")
+    changed_path = changed / "payload"
+    original_time = changed_path.stat().st_mtime_ns
+    real_read = os.read
+    mutated = False
+
+    def mutate_after_read(descriptor, size):
+        nonlocal mutated
+        chunk = real_read(descriptor, size)
+        if chunk and not mutated:
+            mutated = True
+            with changed_path.open("r+b") as target:
+                target.write(b"X")
+            os.utime(changed_path, ns=(original_time - 1_000_000_000, original_time - 1_000_000_000))
+        return chunk
+
+    with patch.object(verification.os, "read", mutate_after_read):
+        assert verification.verify_directory_integrity(changed, manifest).code == "changedInput"
+    assert mutated
+
+
+def test_directory_memory_bound(root: Path) -> tuple[int, int, int]:
+    artifact = root / "directory-large"
+    artifact.mkdir()
+    chunk = bytes(range(256)) * 256
+    chunks_per_file = 64
+    file_count = 12
+    digest = hashlib.sha256()
+    for _ in range(chunks_per_file):
+        digest.update(chunk)
+    record = FileRecord(digest.hexdigest(), len(chunk) * chunks_per_file)
+    records = {}
+    for index in range(file_count):
+        name = f"payload-{index:02d}"
+        records[name] = record
+        with (artifact / name).open("wb") as target:
+            for _ in range(chunks_per_file):
+                target.write(chunk)
+    manifest = sample_manifest(files=records)
+
+    real_read = os.read
+    read_calls = 0
+    largest_read = 0
+
+    def count_read(descriptor, size):
+        nonlocal read_calls, largest_read
+        read_calls += 1
+        largest_read = max(largest_read, size)
+        return real_read(descriptor, size)
+
+    tracemalloc.start()
+    try:
+        with patch.object(verification.os, "read", count_read):
+            result = verification.verify_directory_integrity(artifact, manifest)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    total_bytes = file_count * record.size
+    assert result.valid and result.checked_files == file_count, result
+    assert read_calls >= file_count * chunks_per_file, read_calls
+    assert largest_read <= len(chunk), largest_read
+    assert peak < 2 * 1024 * 1024, (peak, total_bytes)
+    return peak, total_bytes, file_count
 
 
 def main() -> int:
@@ -379,6 +570,9 @@ def main() -> int:
         nested_link_parent.symlink_to(parent, target_is_directory=True)
         assert verification.verify_directory_integrity(nested_link_parent / "nested", manifest).code == "unsafeDirectory"
 
+        test_directory_integrity(root)
+        peak, total_bytes, file_count = test_directory_memory_bound(root)
+
     # Package membership is an external authenticity prerequisite, not a
     # detached signature claim.  Local evidence is integrity-only.
     package = package_membership_result(encoded, files,
@@ -397,6 +591,8 @@ def main() -> int:
     print("  canonical strict manifest, duplicate rejection and deterministic bytes: ok")
     print("  public detached signature, integrity and policy boundaries: ok")
     print("  archive authentication ordering and package/legacy provenance: ok")
+    print(f"  directory streaming: {total_bytes} bytes in {file_count} files, {peak} bytes peak traced memory")
+    print("  directory size, hash, membership, link and changed-input rejection: ok")
     return 0
 
 

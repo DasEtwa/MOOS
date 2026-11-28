@@ -32,7 +32,7 @@ UNIT_ROOT='/etc/systemd/system'
 DOC_ROOT='/usr/share/doc/moos'
 DAEMON_VERSION='MOOS control daemon 1'
 MANIFEST_RELATIVE='configs/control-plane-manifest.sha256'
-MANIFEST_SHA256='85722456d41745b158e0fa3a239af876e0cea27a263a5aff4ec44bf59a6a3a12'
+MANIFEST_SHA256='aef6d97a2a1df832cb877706e81d7514c708024b10a9b346f87a957dbd4a1c07'
 DRY_RUN=0
 
 usage() {

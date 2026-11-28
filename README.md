@@ -159,7 +159,9 @@ artifact directory. It uses only the fixed role-scoped trust paths installed
 by MOOS; it cannot add, replace, import or rotate trust. Human output lists
 manifest, integrity, policy, provenance and rejection reasons; `--json` emits
 the stable structured result. Package membership remains external provenance,
-not a locally authenticated signature.
+not a locally authenticated signature. Directory payload files are hashed in
+bounded chunks without retaining their contents; existing manifest-member
+and per-file size limits still apply.
 
 `--report` prints schema-versioned JSON containing only the curated check IDs,
 states, summaries and next steps. It includes no raw command output, logs,

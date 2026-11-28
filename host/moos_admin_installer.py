@@ -91,10 +91,22 @@ def load_verification_module(
     if spec is None or spec.loader is None:
         raise InstallError(f"trusted verification module is not importable: {module_path}")
     module = importlib.util.module_from_spec(spec)
+    previous = sys.modules.get(spec.name)
+    sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
     except (ImportError, OSError, SyntaxError) as error:
+        if previous is None:
+            sys.modules.pop(spec.name, None)
+        else:
+            sys.modules[spec.name] = previous
         raise InstallError(f"trusted verification module could not be loaded: {module_path}") from error
+    except BaseException:
+        if previous is None:
+            sys.modules.pop(spec.name, None)
+        else:
+            sys.modules[spec.name] = previous
+        raise
     return module
 
 

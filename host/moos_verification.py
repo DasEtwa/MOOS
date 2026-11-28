@@ -21,7 +21,7 @@ import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 
 SCHEMA_VERSION = 1
@@ -564,8 +564,8 @@ def version_tuple(version: str) -> tuple[int, int, int]:
     return tuple(int(part) for part in version.split("."))  # type: ignore[return-value]
 
 
-def read_stable_file(path: Path, maximum: int = MAX_FILE_BYTES) -> bytes:
-    """Read bounded regular bytes without following a source symlink."""
+def _iter_stable_file(path: Path, maximum: int) -> Iterator[bytes]:
+    """Yield bounded chunks; stability is established only after exhaustion."""
 
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -576,16 +576,15 @@ def read_stable_file(path: Path, maximum: int = MAX_FILE_BYTES) -> bytes:
         before = os.fstat(descriptor)
         if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > maximum:
             raise VerificationError("unsafeInput", f"verification input is not a bounded regular file: {path}")
-        chunks: list[bytes] = []
         total = 0
         while True:
             chunk = os.read(descriptor, min(65536, maximum + 1 - total))
             if not chunk:
                 break
-            chunks.append(chunk)
             total += len(chunk)
             if total > maximum:
                 raise VerificationError("size", f"verification input exceeds its size limit: {path}")
+            yield chunk
         after = os.fstat(descriptor)
         identity = lambda value: (
             value.st_dev,
@@ -596,9 +595,23 @@ def read_stable_file(path: Path, maximum: int = MAX_FILE_BYTES) -> bytes:
         )
         if identity(before) != identity(after) or total != before.st_size:
             raise VerificationError("changedInput", f"verification input changed while being read: {path}")
-        return b"".join(chunks)
     finally:
         os.close(descriptor)
+
+
+def read_stable_file(path: Path, maximum: int = MAX_FILE_BYTES) -> bytes:
+    """Read bounded regular bytes without following a source symlink."""
+
+    return b"".join(_iter_stable_file(path, maximum))
+
+
+def _hash_stable_file(path: Path, maximum: int) -> FileRecord:
+    digest = hashlib.sha256()
+    total = 0
+    for chunk in _iter_stable_file(path, maximum):
+        digest.update(chunk)
+        total += len(chunk)
+    return FileRecord(digest.hexdigest(), total)
 
 
 def _record_mapping(manifest: Manifest) -> dict[str, FileRecord]:
@@ -649,7 +662,7 @@ def verify_directory_integrity(
     """Verify a directory payload without following links or accepting extras."""
 
     expected = set(manifest.files)
-    files: dict[str, bytes] = {}
+    files: dict[str, FileRecord] = {}
     try:
         _check_directory_root(root)
         for parent, directories, names in os.walk(root, topdown=True, followlinks=False):
@@ -669,12 +682,24 @@ def verify_directory_integrity(
                     return IntegrityReport(STATUS_INVALID, "unsafeFile", f"unsafe payload file: {relative}")
                 if relative not in expected:
                     return IntegrityReport(STATUS_INVALID, "unexpectedFile", f"unexpected payload file: {relative}")
-                files[relative] = read_stable_file(candidate, manifest.files[relative].size)
+                files[relative] = _hash_stable_file(candidate, manifest.files[relative].size)
     except VerificationError as error:
         return IntegrityReport(STATUS_INVALID, error.code, str(error))
     except OSError as error:
         return IntegrityReport(STATUS_INVALID, "read", str(error))
-    return verify_integrity(files, manifest)
+    missing = sorted(expected - files.keys())
+    if missing:
+        detail = "missing: " + ", ".join(missing[:4])
+        return IntegrityReport(STATUS_INVALID, "memberSet", "payload member set differs (" + detail + ")")
+    checked = 0
+    for name, record in manifest.files.items():
+        actual = files[name]
+        if actual.size != record.size:
+            return IntegrityReport(STATUS_INVALID, "sizeMismatch", f"payload size differs: {name}", checked)
+        if actual.sha256 != record.sha256:
+            return IntegrityReport(STATUS_INVALID, "hashMismatch", f"payload digest differs: {name}", checked)
+        checked += 1
+    return IntegrityReport(STATUS_VALID, "ok", "all manifest payload files match", checked)
 
 
 def _check_directory_root(root: Path) -> None:

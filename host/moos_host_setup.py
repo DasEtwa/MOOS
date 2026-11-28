@@ -29,14 +29,11 @@ if not (MODULE_ROOT / 'moos_verification.py').is_file():
     MODULE_ROOT = Path('/usr/lib/moos/bootstrap')
 sys.path.insert(0, str(MODULE_ROOT))
 from moos_verification import (  # noqa: E402
-    ARTIFACT_ADMIN_RELEASE,
     ARTIFACT_HOST_PACKAGE,
     PACKAGE_MANIFEST_NAME,
     PROVENANCE_PACKAGE_MEMBERSHIP,
     RESULT_INTEGRITY_ONLY,
     ROLE_HOST_RELEASE,
-    ROLE_ADMIN_RELEASE,
-    STATUS_VALID,
     VerificationPolicy,
     canonical_manifest_bytes,
     package_membership_result,
@@ -298,7 +295,7 @@ def load_admin(path=ADMIN):
 
 
 def prepare_release(manifest, admin, payload=PAYLOAD):
-    root = Path('/usr/lib/moos/admin-releases')
+    root = admin.RELEASE_ROOT
     ensure_dir(root)
     digest = manifest['files']['admin.tar']
     # Setup is not an update manager. Never switch an existing different release.
@@ -309,21 +306,25 @@ def prepare_release(manifest, admin, payload=PAYLOAD):
         exact_tree(current, set(admin.RELEASE_MEMBERS))
     if current is not None and current.name != digest:
         raise SetupError('An existing Host release is different. Setup preserves it; use the administrator update procedure.')
+    verification_module = admin.load_verification_module()
     with tempfile.TemporaryDirectory(prefix='.bootstrap-', dir=root) as tmp:
         extracted = Path(tmp) / 'release'
         extracted.mkdir()
-        verification = admin.verify_archive_manifest(
+        verification = verification_module.verify_archive_manifest(
             payload / 'admin.tar',
-            policy=admin.VerificationPolicy(
-                expected_artifact_type=ARTIFACT_ADMIN_RELEASE,
-                expected_role=ROLE_ADMIN_RELEASE,
+            policy=verification_module.VerificationPolicy(
+                expected_artifact_type=verification_module.ARTIFACT_ADMIN_RELEASE,
+                expected_role=verification_module.ROLE_ADMIN_RELEASE,
                 expected_platform='linux',
                 expected_architecture='x86_64',
                 expected_channel='stable',
             ),
-            provenance=admin.PROVENANCE_PACKAGE_MEMBERSHIP,
+            provenance=verification_module.PROVENANCE_PACKAGE_MEMBERSHIP,
+            require_manifest_name=verification_module.MANIFEST_NAME,
         )
-        if verification.manifest != STATUS_VALID or verification.integrity != STATUS_VALID or verification.policy != 'ACCEPT':
+        if (verification.manifest != verification_module.STATUS_VALID
+                or verification.integrity != verification_module.STATUS_VALID
+                or verification.policy != 'ACCEPT'):
             detail = verification.issues[0].message if verification.issues else 'administrator archive manifest rejected'
             raise SetupError('Administrator payload manifest is invalid: ' + detail)
         admin.extract_authenticated_bundle(payload / 'admin.tar', extracted)
