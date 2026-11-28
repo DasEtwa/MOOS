@@ -108,9 +108,36 @@ class WorkflowSecurity(unittest.TestCase):
             patterns = ast.literal_eval(paths.group(1))
             # Do not approximate Actions' ordered negative-glob semantics.
             self.assertFalse(any(pattern.startswith('!') for pattern in patterns), name)
-            for path in ['scripts/build.sh', 'scripts/prepare-buildroot-tree.sh',
-                         'scripts/clean-buildroot-git-cache.sh']:
+            for path in ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
+                         'native/installer/**', 'configs/**', 'patches/**',
+                         'system/overlay/**', 'system/native/**', 'system/native-installer/**',
+                         'scripts/build.sh', 'scripts/prepare-buildroot-tree.sh',
+                         'scripts/clean-buildroot-git-cache.sh',
+                         'scripts/validate-release-rootfs.py']:
                 self.assertIn(path, patterns, name)
+            if name in ('native-installer-e2e.yml', 'native-installer-adversarial.yml'):
+                for path in ['scripts/check-native-installer-sandbox.py',
+                             'scripts/prepare-ci-bubblewrap.sh', 'tests/qemu_smoke.py']:
+                    self.assertIn(path, patterns, name)
+
+    def test_installer_sandbox_probe_runs_before_the_build(self):
+        for name in ('native-installer-e2e.yml', 'native-installer-adversarial.yml'):
+            text = (ROOT / '.github/workflows' / name).read_text()
+            job = text.split('\njobs:', 1)[1]
+            self.assertNotRegex(job, r'(?m)^    (?:if|continue-on-error|defaults):')
+            steps = re.split(r'(?m)^      - ', job)[1:]
+            commands = ['sh scripts/prepare-ci-bubblewrap.sh',
+                        'python3 scripts/check-native-installer-sandbox.py',
+                        './scripts/build.sh --target native-installer --jobs 4']
+            positions = []
+            for command in commands:
+                matching = [index for index, step in enumerate(steps)
+                            if re.search(r'(?m)^        run: ' + re.escape(command) + r'$', step)]
+                self.assertEqual(len(matching), 1, (name, command))
+                step = steps[matching[0]]
+                self.assertNotRegex(step, r'(?m)^        (?:if|continue-on-error|shell):')
+                positions.append(matching[0])
+            self.assertEqual(positions, sorted(positions), name)
 
     def test_both_base_installs_exist_before_multidisk_acceptance(self):
         text = (ROOT / '.github/workflows/native-installer-e2e.yml').read_text()

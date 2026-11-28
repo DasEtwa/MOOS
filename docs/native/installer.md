@@ -31,6 +31,25 @@ Hotplug/concurrent disk mutation during destructive commit is unsupported;
 device generation is checked again at mutation boundaries. This restriction
 must receive a separate hardware-enablement review before being widened.
 
+Before building installer media for these acceptance tests, run
+`python3 scripts/check-native-installer-sandbox.py` as the unprivileged test
+user. It exercises the required namespace isolation, bounded tmpfs mounts and
+readonly/writable descriptor binds; it does not prove the absence of sandbox
+vulnerabilities. The Ubuntu 22.04 CI package lacks `--size`, so the installer
+workflows build upstream Bubblewrap 0.13.1 in the disposable runner after
+checking its published SHA-256; this does not update a deployed Host's package.
+The older upstream 0.10.0 was a functional
+minimum, not a current security recommendation: upstream versions before 0.12.0
+are affected by [CVE-2026-87766](https://github.com/containers/bubblewrap/security/advisories/GHSA-pxhw-h44j-8pfx)
+in vulnerable sandbox setup scenarios. As of 2026-11-28,
+[Ubuntu lists its 22.04 and 24.04 packages as vulnerable](https://ubuntu.com/security/CVE-2026-87766);
+check current distribution security status and backports for other Hosts.
+The preflight also checks a distinct cgroup namespace, but this is a check at
+one instant. The existing installer and standard Host launchers use
+`--unshare-all`, whose cgroup namespace is optional in Bubblewrap. The Host
+isolation contract requires that namespace, so this remains an enforcement gap
+until the actual launchers fail closed and real isolation is verified.
+
 ## Media and offline payload
 
 `scripts/build.sh --target native-installer --jobs 2` first builds and validates

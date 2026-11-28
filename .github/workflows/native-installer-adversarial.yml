@@ -2,7 +2,7 @@ name: Native installer adversarial
 
 on:
   pull_request:
-    paths: ['native/installer/**', 'configs/**', 'scripts/build.sh', 'scripts/prepare-buildroot-tree.sh', 'scripts/clean-buildroot-git-cache.sh', 'scripts/native-*', 'scripts/run-native-*', 'system/native/**', 'system/native-installer/**', 'patches/**', 'tests/native_*', '.github/workflows/native-installer-adversarial.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'native/installer/**', 'configs/**', 'scripts/build.sh', 'scripts/prepare-buildroot-tree.sh', 'scripts/clean-buildroot-git-cache.sh', 'scripts/validate-release-rootfs.py', 'scripts/check-native-installer-sandbox.py', 'scripts/prepare-ci-bubblewrap.sh', 'scripts/native-*', 'scripts/run-native-*', 'system/overlay/**', 'system/native/**', 'system/native-installer/**', 'patches/**', 'tests/native_*', 'tests/qemu_smoke.py', '.github/workflows/native-installer-adversarial.yml']
   schedule:
     - cron: '23 3 * * 3'
   workflow_dispatch:
@@ -23,11 +23,13 @@ jobs:
       - name: Install build and virtual-machine tools
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y build-essential bc bison bubblewrap cpio file flex git libelf-dev libncurses-dev python3 qemu-system-x86 rsync unzip util-linux wget
+          sudo apt-get install --no-install-recommends -y build-essential bc bison cpio curl file flex git libcap-dev libelf-dev libncurses-dev meson ninja-build python3 qemu-system-x86 rsync unzip util-linux wget
           rustup toolchain install 1.97.1 --profile minimal
           rustup default 1.97.1
+      - name: Build verified Bubblewrap in the runner workspace
+        run: sh scripts/prepare-ci-bubblewrap.sh
       - name: Require offline QEMU sandbox support before building
-        run: bwrap --unshare-all --die-with-parent --ro-bind / / /usr/bin/true
+        run: python3 scripts/check-native-installer-sandbox.py
       - name: Build exact installer inputs
         run: ./scripts/build.sh --target native-installer --jobs 4
       - name: Establish a disposable installed target

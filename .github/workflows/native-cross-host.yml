@@ -2,7 +2,7 @@ name: Native cross host
 
 on:
   pull_request:
-    paths: ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'native/installer/**', 'scripts/build.sh', 'scripts/prepare-buildroot-tree.sh', 'scripts/clean-buildroot-git-cache.sh', 'scripts/run-native-*', 'tests/native_*', '.github/workflows/native-cross-host.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'native/installer/**', 'configs/**', 'patches/**', 'scripts/build.sh', 'scripts/prepare-buildroot-tree.sh', 'scripts/clean-buildroot-git-cache.sh', 'scripts/native-*', 'scripts/validate-release-rootfs.py', 'scripts/run-native-*', 'system/overlay/**', 'system/native/**', 'system/native-installer/**', 'tests/native_*', 'tests/qemu_smoke.py', '.github/workflows/native-cross-host.yml']
   workflow_dispatch:
 
 permissions:
