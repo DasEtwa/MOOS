@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import pty
+import sys
 import tempfile
 import uuid
 
@@ -55,13 +56,16 @@ def main():
         session.output = ''; session.exit_status = None
         session.pid, session.fd = pty.fork()
         if session.pid == 0:
-            argv, fds = runner.pin_bindings(argv, args.canonical_inodes)
+            argv, fds = runner.pin_bindings(argv, args.canonical_inodes, args.expected_targets)
             os.execvp(argv[0], argv)
         try:
             session.read_until(r'duplicate PARTUUID=.*refusing ambiguous root', 120)
             assert 'MOOS Native state: DATA READY' not in session.output
             assert 'moos-native login:' not in session.output
             session.send('\x01x'); assert session.wait_for_exit(10) == 0
+        except Exception:
+            print('clone-rejection console tail:', session.output[-6000:], file=sys.stderr)
+            raise
         finally:
             session.close()
         assert all(native_boot.digest(path) == digest for path, digest in before.items())

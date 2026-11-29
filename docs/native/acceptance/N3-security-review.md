@@ -53,3 +53,33 @@ remote N3 root path, but locked root must not be described as physical boot trus
 
 Final fix commits, second-review results, CI run evidence and remaining NOT
 VERIFIED boundaries will be added only after they are observed.
+
+## Follow-up review and open evidence
+
+At `aa4054011e94c34c7018a5c46575cefa4a83e9cf`, GitHub Actions reported
+successful Host policy, Native cross-host, Native security policy and Gateway
+workflows. Native installer adversarial (run `46193112749`), Native installer
+end to end (run `46193112750`) and Native reproducibility (run `46193112813`)
+failed. Both installer jobs passed the sandbox preflight and image build, then
+failed during their first BIOS installation; the detailed job logs were not
+available to this review, so their cause is not established. The reproducibility
+comparison showed different installer disk hashes, while the Native disk,
+installer rootfs and payload manifest matched. Component and disk-region hashes
+have been added to the comparison to locate the difference; whole-image equality
+remains required.
+
+An independent follow-up review found that Git index flags could conceal a
+modified Buildroot input and that a writable target could be replaced between
+initial size validation and descriptor pinning. The follow-up uses a fresh
+index and rechecks the pinned target identity and size. Native test launchers
+now explicitly require the cgroup namespace; actual Linux sandbox and QEMU
+acceptance of these changes is still required. The standard Host launcher gap
+described in the installer contract remains open. The duplicate-root kernel
+diagnostic can also repeat during `rootwait`; rate limiting and its boot test
+remain open.
+
+No Actions cache of installer build outputs, toolchains, Cargo state or
+Buildroot downloads was added. A safe cache needs confined restoration and
+verified archive contents: Buildroot's force-hash setting alone does not ensure
+that every package has a hash file, and Cargo can reuse an existing downloaded
+crate without rehashing it. No cache safety or timing improvement is claimed.

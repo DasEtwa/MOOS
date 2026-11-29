@@ -18,6 +18,36 @@ def run(*args, check=True, env=None):
 
 
 class BuildrootPolicy(unittest.TestCase):
+    def test_index_flags_cannot_hide_modified_build_inputs(self):
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            for patched in (False, True):
+                with self.subTest(flag=flag, patched=patched), tempfile.TemporaryDirectory(
+                        prefix='moos-buildroot-index-') as name:
+                    root = Path(name)
+                    repo, patches = root / 'buildroot', root / 'patches'
+                    repo.mkdir(); patches.mkdir()
+                    run('git', '-C', str(repo), 'init', '-q')
+                    run('git', '-C', str(repo), 'config', 'user.email', 'test@example.invalid')
+                    run('git', '-C', str(repo), 'config', 'user.name', 'MOOS test')
+                    run('git', '-C', str(repo), 'config', 'core.autocrlf', 'false')
+                    (repo / 'tracked').write_bytes(b'base\n')
+                    (repo / 'recipe').write_bytes(b'base\n')
+                    run('git', '-C', str(repo), 'add', 'tracked', 'recipe')
+                    run('git', '-C', str(repo), 'commit', '-qm', 'base')
+                    (repo / 'tracked').write_bytes(b'expected\n')
+                    (patches / '0001-expected.patch').write_bytes(
+                        run('git', '-C', str(repo), 'diff', '--', 'tracked').stdout.encode())
+                    if not patched:
+                        run('git', '-C', str(repo), 'restore', 'tracked')
+                    run('git', '-C', str(repo), 'update-index', '--' + flag, 'recipe')
+                    (repo / 'recipe').write_bytes(b'untrusted recipe\n')
+                    rejected = run('sh', str(PREPARE), str(repo), str(patches), check=False)
+                    self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+                    self.assertIn('differ from the declared patch set', rejected.stderr)
+                    self.assertEqual((repo / 'tracked').read_text(),
+                                     'expected\n' if patched else 'base\n')
+                    self.assertEqual((repo / 'recipe').read_text(), 'untrusted recipe\n')
+
     def test_pristine_expected_and_extra_dirty_states(self):
         with tempfile.TemporaryDirectory(prefix='moos-buildroot-policy-') as name:
             root = Path(name)

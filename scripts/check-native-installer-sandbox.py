@@ -52,7 +52,7 @@ def check():
             target_fd = os.open(target, os.O_PATH | os.O_NOFOLLOW)
             try:
                 command = [
-                    'bwrap', '--unshare-all', '--die-with-parent', '--new-session',
+                    'bwrap', '--unshare-all', '--unshare-cgroup', '--die-with-parent', '--new-session',
                     '--clearenv', '--uid', '65534', '--gid', '65534',
                     '--dev', '/dev', '--proc', '/proc',
                     '--size', '268435456', '--tmpfs', '/tmp', '--chmod', '1777', '/tmp',

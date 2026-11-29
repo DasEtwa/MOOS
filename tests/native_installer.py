@@ -63,6 +63,9 @@ def boot_installed(image, firmware):
         session.send('\n');denial=session.read_until(r'moos-native login:\s*',15)
         assert not re.search(r'\n#\s*$',denial,re.MULTILINE)
         session.send('\x01x');assert session.wait_for_exit(10)==0
+    except Exception:
+        print('installed-system console tail:', session.output[-6000:], file=sys.stderr)
+        raise
     finally:
         session.close()
     assert native_boot.digest(image)==before

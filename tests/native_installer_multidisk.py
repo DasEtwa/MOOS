@@ -63,13 +63,16 @@ def main():
         session=qemu_smoke.QemuSession.__new__(qemu_smoke.QemuSession)
         session.output='';session.exit_status=None;session.pid,session.fd=pty.fork()
         if session.pid==0:
-            argv,fds=runner.pin_bindings(argv,args.canonical_inodes)
+            argv,fds=runner.pin_bindings(argv,args.canonical_inodes,args.expected_targets)
             os.execvp(argv[0],argv)
         try:
             output=session.read_until('reboot: Power down',120)
             assert native_persistence.ready(output)==identities[1]['installation_id'], 'firmware-selected second disk was not used'
             assert session.wait_for_exit(15)==0
             safe_write_text(results/(args.boot+'-multidisk.log'),session.output)
+        except Exception:
+            print('multidisk console tail:', session.output[-6000:], file=sys.stderr)
+            raise
         finally:session.close()
         assert all(native_boot.digest(p)==d for p,d in before.items())
     assert all(safe_digest(p,max_bytes=512*native_disk.MIB,expected_size=512*native_disk.MIB)==d for p,d in originals.items())

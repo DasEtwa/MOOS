@@ -76,8 +76,10 @@ class InstallerPolicy(unittest.TestCase):
                 with p.open('wb') as stream:stream.truncate(512*1024*1024)
                 p.chmod(0o600)
                 (workspace/(name+'.serial')).write_text('MOOS-N3-TARGET-'+('abcde' if name=='a' else '12345')+'\n')
-            self.assertEqual(len(runner.targets(workspace,source)),2)
-            argv,fds=runner.pin_bindings(['bwrap','--ro-bind',str(source),'/moos/installer.img','--bind',str(workspace/'a.img'),'/moos/a.img'])
+            disks=runner.targets(workspace,source)
+            self.assertEqual(len(disks),2)
+            expected={'/moos/a.img':disks[0][2]}
+            argv,fds=runner.pin_bindings(['bwrap','--ro-bind',str(source),'/moos/installer.img','--bind',str(workspace/'a.img'),'/moos/a.img'],expected_targets=expected)
             try:
                 self.assertIn('--bind-fd',argv);self.assertIn('--ro-bind-fd',argv)
                 self.assertEqual(os.fstat(fds[1]).st_ino,(workspace/'a.img').stat().st_ino)
@@ -85,11 +87,22 @@ class InstallerPolicy(unittest.TestCase):
                 for fd in fds:os.close(fd)
             source.chmod(0o600)
             with self.assertRaises(ValueError):
-                runner.pin_bindings(['bwrap','--ro-bind',str(source),'/moos/installer.img','--bind',str(source),'/moos/a.img'])
+                runner.pin_bindings(['bwrap','--ro-bind',str(source),'/moos/installer.img','--bind',str(source),'/moos/a.img'],expected_targets=expected)
             info=(workspace/'a.img').stat()
             with self.assertRaises(ValueError):
-                runner.pin_bindings(['bwrap','--bind',str(workspace/'a.img'),'/moos/a.img'],{(info.st_dev,info.st_ino)})
+                runner.pin_bindings(['bwrap','--bind',str(workspace/'a.img'),'/moos/a.img'],{(info.st_dev,info.st_ino)},expected)
             a=workspace/'a.img'
+            saved=workspace/'saved.img'
+            a.rename(saved)
+            with a.open('wb') as stream:stream.truncate(512*1024*1024)
+            a.chmod(0o600)
+            with self.assertRaisesRegex(ValueError,'changed after validation'):
+                runner.pin_bindings(['bwrap','--bind',str(a),'/moos/a.img'],set(),expected)
+            a.unlink();saved.rename(a)
+            with a.open('r+b') as stream:stream.truncate(1)
+            with self.assertRaisesRegex(ValueError,'changed after validation'):
+                runner.pin_bindings(['bwrap','--bind',str(a),'/moos/a.img'],set(),expected)
+            with a.open('r+b') as stream:stream.truncate(512*1024*1024)
             for target in [source,Path('/dev/null'),ROOT/'output/native/images/moos-native-x86_64.img']:
                 a.unlink();a.symlink_to(target)
                 with self.assertRaises((ValueError,OSError)):runner.targets(workspace,source)
@@ -110,6 +123,10 @@ class InstallerPolicy(unittest.TestCase):
         with self.assertRaises(ValueError):runner.targets(ROOT,ROOT/'README.md')
 
     def test_build_and_console_boundaries(self):
+        for path in ('scripts/run-native-installer-qemu.py',
+                     'scripts/run-native-qemu.sh',
+                     'scripts/check-native-installer-sandbox.py'):
+            self.assertIn('--unshare-cgroup', (ROOT/path).read_text(), path)
         config=(ROOT/'configs/moos_native_installer_x86_64_defconfig').read_text()
         self.assertIn('# BR2_TARGET_ENABLE_ROOT_LOGIN is not set',config)
         self.assertIn('# BR2_TARGET_GENERIC_GETTY is not set',config)

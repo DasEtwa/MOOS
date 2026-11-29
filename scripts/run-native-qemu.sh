@@ -81,7 +81,7 @@ fi
 [ "$(id -u)" -ne 0 ] || { echo 'error: Native QEMU requires an unprivileged user' >&2; exit 2; }
 command -v bwrap >/dev/null 2>&1 || { echo 'error: bubblewrap required' >&2; exit 1; }
 # Positional arguments hold only fixed internal options and quoted file paths.
-set -- --unshare-all --die-with-parent --new-session --clearenv --uid 65534 --gid 65534
+set -- --unshare-all --unshare-cgroup --die-with-parent --new-session --clearenv --uid 65534 --gid 65534
 if [ "$NETWORK" = user ]; then set -- "$@" --share-net; fi
 set -- "$@" --dev /dev --proc /proc --size 134217728 --tmpfs /tmp --chmod 1777 /tmp \
     --dir /var --size 134217728 --tmpfs /var/tmp --chmod 1777 /var/tmp \

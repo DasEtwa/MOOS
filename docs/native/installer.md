@@ -44,18 +44,20 @@ are affected by [CVE-2026-87766](https://github.com/containers/bubblewrap/securi
 in vulnerable sandbox setup scenarios. As of 2026-11-28,
 [Ubuntu lists its 22.04 and 24.04 packages as vulnerable](https://ubuntu.com/security/CVE-2026-87766);
 check current distribution security status and backports for other Hosts.
-The preflight also checks a distinct cgroup namespace, but this is a check at
-one instant. The existing installer and standard Host launchers use
-`--unshare-all`, whose cgroup namespace is optional in Bubblewrap. The Host
-isolation contract requires that namespace, so this remains an enforcement gap
-until the actual launchers fail closed and real isolation is verified.
+The preflight also checks a distinct cgroup namespace. The Native installer and
+Native acceptance launchers explicitly require it at each launch. The standard
+Host launcher still uses `--unshare-all`, whose cgroup namespace is optional in
+Bubblewrap; its enforcement gap remains until that launcher fails closed and
+real isolation is verified. The preflight is not a substitute for testing the
+actual launchers on the Host.
 
 ## Media and offline payload
 
 `scripts/build.sh --target native-installer --jobs 2` first builds and validates
-the Native Core, then uses its pinned Buildroot C toolchain for a separate
-installer target. Rust uses the repository's pinned toolchain and Cargo.lock,
-linked against the Buildroot target sysroot. Buildroot remains the image builder.
+the Native Core, then builds a separate installer target. The Rust installer
+uses the repository's pinned toolchain and Cargo.lock with the native x86_64
+Linux linker; its build checks that the Host glibc is compatible with the
+target rootfs. Buildroot remains the image builder.
 
 The USB-style raw GPT image has a protective MBR, 1 MiB BIOS_GRUB and a 128 MiB
 BOOT/ESP. GRUB boots the installer kernel and compressed initramfs; its root is

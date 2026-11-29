@@ -75,6 +75,7 @@ class NativePolicy(unittest.TestCase):
                 for denied in ["-kernel", "-append", "--share-net", "--bind", "-enable-kvm"]:
                     self.assertNotIn(denied, arguments)
                 self.assertIn("--unshare-all", arguments)
+                self.assertIn("--unshare-cgroup", arguments)
                 self.assertIn("stdio,id=native-console,mux=on,signal=off", arguments)
                 self.assertIn("chardev:native-console", arguments)
                 self.assertEqual(arguments[arguments.index("-monitor") + 1], "none")

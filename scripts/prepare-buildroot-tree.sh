@@ -56,7 +56,14 @@ git -C "$buildroot_dir" diff --cached --quiet HEAD -- || {
     exit 1
 }
 
-if git -C "$buildroot_dir" diff --quiet --; then
+# The checkout's index can mark modified files assume-unchanged or
+# skip-worktree. Compare the worktree against a fresh index from HEAD so those
+# flags and the checkout's cached stat data cannot hide build inputs.
+expected_index=$(mktemp)
+rm -f "$expected_index"
+trap 'rm -f "$expected_index"' EXIT HUP INT TERM
+GIT_INDEX_FILE=$expected_index git -C "$buildroot_dir" read-tree HEAD
+if GIT_INDEX_FILE=$expected_index git -C "$buildroot_dir" diff --quiet --; then
     for patch in "$patch_dir"/*.patch; do
         [ -f "$patch" ] || continue
         git -C "$buildroot_dir" apply --check "$patch" || {
@@ -68,10 +75,6 @@ if git -C "$buildroot_dir" diff --quiet --; then
     exit 0
 fi
 
-expected_index=$(mktemp)
-rm -f "$expected_index"
-trap 'rm -f "$expected_index"' EXIT HUP INT TERM
-GIT_INDEX_FILE=$expected_index git -C "$buildroot_dir" read-tree HEAD
 for patch in "$patch_dir"/*.patch; do
     [ -f "$patch" ] || continue
     GIT_INDEX_FILE=$expected_index git -C "$buildroot_dir" apply --cached --check "$patch" || {

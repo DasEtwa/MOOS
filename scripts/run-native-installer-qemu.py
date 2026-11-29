@@ -42,7 +42,7 @@ def targets(workspace, source):
         if not re.fullmatch('MOOS-N3-TARGET-[0-9a-f]{5}', serial) or serial in serials:
             raise ValueError('invalid/ambiguous virtual target serial')
         serials.add(serial)
-        result.append((path,serial))
+        result.append((path,serial,key))
     return result
 
 
@@ -55,7 +55,7 @@ def canonical_inodes():
     return result
 
 
-def pin_bindings(argv,canonical=None):
+def pin_bindings(argv,canonical=None,expected_targets=None):
     """Pin validated file inodes through sandbox setup; never reopen target paths."""
     argv=list(argv);fds=[];seen={};canonical=canonical_inodes() if canonical is None else canonical
     try:
@@ -70,6 +70,10 @@ def pin_bindings(argv,canonical=None):
                 key=(after.st_dev,after.st_ino);writable=argument=='--bind'
                 if writable and (key in canonical or after.st_uid!=os.getuid() or stat.S_IMODE(after.st_mode)!=0o600):
                     raise ValueError('canonical or unsafe writable backing')
+                if writable and (expected_targets is None or
+                                 expected_targets.get(argv[index+2]) != key or
+                                 after.st_size != 512 * 1024 * 1024):
+                    raise ValueError('writable target changed after validation')
                 if key in seen and (writable or seen[key]):
                     raise ValueError('source/target or duplicate opened inode')
                 seen[key]=writable
@@ -86,11 +90,13 @@ def command(args):
         raise ValueError('installer QEMU requires an unprivileged builder')
     disks = targets(args.workspace,args.image)
     args.canonical_inodes=canonical_inodes()
+    args.expected_targets={f'/moos/{name}.img':key
+                           for name,(_,_,key) in zip(['a','b'],disks)}
     qemu = args.qemu.resolve()
     library, firmware = qemu.parent.parent / 'lib', qemu.parent.parent / 'share/qemu'
     if not qemu.is_file() or not library.is_dir() or not firmware.is_dir():
         raise ValueError('QEMU build/runtime missing')
-    argv = ['bwrap','--unshare-all','--die-with-parent','--new-session','--clearenv','--uid','65534','--gid','65534',
+    argv = ['bwrap','--unshare-all','--unshare-cgroup','--die-with-parent','--new-session','--clearenv','--uid','65534','--gid','65534',
             '--dev','/dev','--proc','/proc','--size','268435456','--tmpfs','/tmp','--chmod','1777','/tmp',
             '--dir','/var','--size','268435456','--tmpfs','/var/tmp','--chmod','1777','/var/tmp',
             '--dir','/etc','--dir','/lib','--dir','/lib64','--dir','/usr','--dir','/usr/lib',
@@ -99,7 +105,7 @@ def command(args):
             '--ro-bind',str(firmware),'/opt/qemu/firmware','--ro-bind','/lib','/lib',
             '--ro-bind','/lib64','/lib64','--ro-bind','/usr/lib','/usr/lib','--ro-bind-try','/usr/lib64','/usr/lib64',
             '--ro-bind',str(args.image),'/moos/installer.img']
-    for name,(path,_) in zip(['a','b'],disks):
+    for name,(path,_,_) in zip(['a','b'],disks):
         argv += ['--bind',str(path),f'/moos/{name}.img']
     if args.boot == 'uefi':
         for name,path in [('code',args.uefi_code),('vars',args.uefi_vars)]:
@@ -117,7 +123,7 @@ def command(args):
              '-device','virtio-blk-pci,drive=source,serial=MOOS-N3-INSTALLER,bootindex=1',
              '-nographic','-chardev','stdio,id=installer-console,mux=on,signal=off',
              '-serial','chardev:installer-console','-monitor','none','-L','/opt/qemu/firmware']
-    for name,(_,serial) in zip(['a','b'],disks):
+    for name,(_,serial,_) in zip(['a','b'],disks):
         argv += ['-drive',f'file=/moos/{name}.img,if=none,id={name},format=raw,snapshot=off',
                  '-device',f'virtio-blk-pci,drive={name},serial={serial}']
     if args.boot == 'uefi':
@@ -141,7 +147,7 @@ def main():
         if args.dry_run:
             print('QEMU installer: rootless; offline; source readonly; two private regular target copies; no host devices')
         else:
-            argv,fds=pin_bindings(argv,args.canonical_inodes)
+            argv,fds=pin_bindings(argv,args.canonical_inodes,args.expected_targets)
             os.execvp(argv[0],argv)
     except (ValueError,OSError) as error:
         parser.exit(2,'error: '+str(error)+'\n')
