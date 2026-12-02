@@ -214,6 +214,22 @@ pub struct Layout {
     pub id: String,
     pub partitions: Vec<Part>,
 }
+
+fn normalize_observed_parts(parts: &mut [Part]) {
+    for part in parts {
+        part.node.clear();
+        part.kind.make_ascii_lowercase();
+        part.uuid.make_ascii_lowercase();
+    }
+}
+
+fn require_expected_layout(actual: &Layout, expected: &Layout) -> Result<()> {
+    require(
+        actual == expected,
+        "disk layout changed while recording intended layout",
+    )
+}
+
 /// libfdisk verifies CRCs; additionally require both standard GPT copies to
 /// describe the same disk. This bounded read-only check writes no GPT bytes.
 pub fn validate_gpt_copies(file: &File, bytes: u64) -> Result<()> {
@@ -288,10 +304,7 @@ fn layout(file: &File) -> Result<Layout> {
             .to_ascii_lowercase(),
         partitions: serde_json::from_value(table["partitions"].clone())?,
     };
-    for part in &mut value.partitions {
-        part.node.clear();
-        part.uuid = part.uuid.to_ascii_lowercase();
-    }
+    normalize_observed_parts(&mut value.partitions);
     Ok(value)
 }
 pub fn fresh_layout(bytes: u64) -> Result<Layout> {
@@ -796,10 +809,7 @@ impl Installer {
             "disk generation changed while recording intended layout",
         )?;
         let disk = pinned_device(&actual.path(), false)?;
-        require(
-            layout(&disk)? == *expected,
-            "disk layout changed while recording intended layout",
-        )?;
+        require_expected_layout(&layout(&disk)?, expected)?;
         require(
             self.select(&target.serial)? == actual,
             "disk layout changed while recording intended layout",
@@ -1381,6 +1391,36 @@ mod security_tests {
         let path = std::env::temp_dir().join(format!("moos-installer-{name}-{}", random_id()?));
         fs::create_dir(&path)?;
         Ok(path)
+    }
+
+    #[test]
+    fn observed_guid_case_is_normalized_but_layout_drift_is_rejected() -> Result<()> {
+        let expected = fresh_layout(512 * MIB)?;
+        let mut observed = expected.clone();
+        for (index, part) in observed.partitions.iter_mut().enumerate() {
+            part.kind.make_ascii_uppercase();
+            part.uuid.make_ascii_uppercase();
+            part.node = format!("/dev/vdb{}", index + 1);
+        }
+        normalize_observed_parts(&mut observed.partitions);
+        require_expected_layout(&observed, &expected)?;
+        for change in 0..7 {
+            let mut changed = observed.clone();
+            match change {
+                0 => changed.id = random_id()?,
+                1 => changed.partitions[1].kind = LINUX.into(),
+                2 => changed.partitions[1].uuid = random_id()?,
+                3 => changed.partitions[1].start += 1,
+                4 => changed.partitions[1].size += 1,
+                5 => changed.partitions[1].name = "OTHER".into(),
+                _ => changed.partitions[1].attrs = "GUID:63".into(),
+            }
+            require(
+                require_expected_layout(&changed, &expected).is_err(),
+                "changed layout passed snapshot guard",
+            )?;
+        }
+        Ok(())
     }
 
     #[test]

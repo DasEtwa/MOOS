@@ -30,6 +30,8 @@ jobs:
         run: sh scripts/prepare-ci-bubblewrap.sh
       - name: Require offline QEMU sandbox support before building
         run: python3 scripts/check-native-installer-sandbox.py
+      - name: Require sandboxed BIOS startup before building
+        run: python3 tests/native_qemu_firmware.py --qemu /usr/bin/qemu-system-x86_64
       - name: Build exact installer inputs
         run: ./scripts/build.sh --target native-installer --jobs 4
       - name: Establish a disposable installed target

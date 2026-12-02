@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
-_FILE_FLAGS = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+_FILE_FLAGS = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
 def _component(name):
@@ -72,6 +72,7 @@ def _validate_regular(info, *, max_bytes, expected_size=None):
 def _open_regular(path, *, max_bytes, expected_size=None):
     path = Path(path)
     directory = _open_directory(path.parent)
+    file_fd = None
     try:
         name = _component(path.name)
         before = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -80,10 +81,11 @@ def _open_regular(path, *, max_bytes, expected_size=None):
         after = os.fstat(file_fd)
         _validate_regular(after, max_bytes=max_bytes, expected_size=expected_size)
         if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
-            os.close(file_fd)
             raise ValueError('Native acceptance file changed while opening')
         return directory, file_fd, after
     except BaseException:
+        if file_fd is not None:
+            os.close(file_fd)
         os.close(directory)
         raise
 

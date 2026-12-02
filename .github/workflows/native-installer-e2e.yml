@@ -28,8 +28,12 @@ jobs:
         run: sh scripts/prepare-ci-bubblewrap.sh
       - name: Require offline QEMU sandbox support before building
         run: python3 scripts/check-native-installer-sandbox.py
+      - name: Require sandboxed BIOS startup before building
+        run: python3 tests/native_qemu_firmware.py --qemu /usr/bin/qemu-system-x86_64
       - name: Build actual Native and installer media
         run: ./scripts/build.sh --target native-installer --jobs 4
+      - name: Verify installer FAT ordering and contents
+        run: python3 tests/native_installer_fat_order.py
       - name: Inspect generated media
         run: python3 tests/native_installer_media.py
       - name: Create and boot independent BIOS and UEFI installs

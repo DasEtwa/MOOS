@@ -30,7 +30,7 @@ diff --git a/block/early-lookup.c b/block/early-lookup.c
 +	duplicate = class_find_device(&block_class, dev, &cmp,
 +				      &match_dev_by_uuid);
 +	if (duplicate) {
-+		pr_err("VFS: duplicate PARTUUID=%.*s; refusing ambiguous root.\n",
++		pr_err_once("VFS: duplicate PARTUUID=%.*s; refusing ambiguous root.\n",
 +		       cmp.len, cmp.uuid);
 +		put_device(duplicate);
 +		put_device(dev);

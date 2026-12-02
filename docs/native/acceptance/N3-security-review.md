@@ -68,15 +68,59 @@ installer rootfs and payload manifest matched. Component and disk-region hashes
 have been added to the comparison to locate the difference; whole-image equality
 remains required.
 
+A later Linux check reproduced a separate system-QEMU BIOS startup failure:
+the sandbox exposed QEMU's firmware directory but the distribution stored
+SeaBIOS separately. The Native launchers now bind the selected BIOS as one
+readonly file, and a pre-build test starts both launchers against empty
+disposable disks. The unavailable CI logs still prevent attributing either
+installer workflow failure to that issue.
+
+An independent local FAT experiment also reproduced different bytes from the
+same timestamp-normalized payload on filesystems with different directory
+iteration order. The installer genimage configuration now lists the EFI and
+payload files explicitly in fixed order. A fixed-order fixture matched across
+those filesystems. A synthetic image test using Buildroot's genimage 19 and
+mtools 4.0.48 also preserved all listed files and produced matching images
+despite reversed source creation order and different wall-clock times. Two
+isolated runs of the actual post-image generator from the same local inputs
+also matched the built installer disk byte-for-byte. Independent clean-build
+reproducibility remains an acceptance gate, and the earlier CI mismatch is not
+yet attributed to this mechanism.
+
 An independent follow-up review found that Git index flags could conceal a
 modified Buildroot input and that a writable target could be replaced between
 initial size validation and descriptor pinning. The follow-up uses a fresh
 index and rechecks the pinned target identity and size. Native test launchers
-now explicitly require the cgroup namespace; actual Linux sandbox and QEMU
-acceptance of these changes is still required. The standard Host launcher gap
-described in the installer contract remains open. The duplicate-root kernel
-diagnostic can also repeat during `rootwait`; rate limiting and its boot test
-remain open.
+now explicitly require the cgroup namespace; local Linux sandbox and QEMU
+checks passed, while CI after these changes remains required. The standard Host
+launcher gap described in the installer contract remains open. The duplicate-root kernel
+diagnostic now uses `pr_err_once` so `rootwait` retries do not flood the console;
+the extended cloned-disk boot test passed locally in BIOS and UEFI modes.
+
+The locally built Native disk with the patched kernel booted under rootless QEMU
+in both BIOS and UEFI modes. The existing boot checks verified the release
+identity, locked root login, clean stop, and unchanged backing disk and UEFI
+templates.
+
+A subsequent local BIOS installer test reached the installer but rejected the
+fresh layout: `sfdisk` emitted uppercase partition type GUIDs while the planned
+GUIDs were lowercase. The observed types are now normalized before the strict
+layout comparison; tests retain rejection of changes to identities, geometry,
+roles, types and attributes. After rebuilding, local QEMU acceptance passed
+for BIOS and UEFI fresh installs, preserve reinstalls, cloned-disk rejection,
+and firmware-selected multidisk boots. The BIOS adversarial suite also passed
+its corrupt-payload, invalid-preserve and interrupted-write checks. These local
+results do not identify the cause of the earlier CI failures or replace a new
+CI run and independent review of the final security-sensitive changes.
+
+Two independent local builds later isolated the mismatch to the installer
+initramfs: GRUB's two target modinfo files embedded absolute tool paths, and
+the Rust executable embedded Cargo registry paths that affected constant
+layout. The installer post-build hook now remaps Rust paths at compilation
+and normalizes the checkout prefix in the generated GRUB metadata.
+Recompiling and repacking with the two existing Buildroot outputs yielded
+byte-identical installer images and component archives. This targeted check
+does not replace the two independent clean-build runs of the final revision.
 
 No Actions cache of installer build outputs, toolchains, Cargo state or
 Buildroot downloads was added. A safe cache needs confined restoration and

@@ -53,6 +53,8 @@ class NativePolicy(unittest.TestCase):
             (root / "bin").mkdir()
             (root / "lib").mkdir()
             (root / "share/qemu").mkdir(parents=True)
+            bios = root / "share/qemu/bios-256k.bin"
+            bios.write_bytes(b"test BIOS")
             qemu = root / "bin/qemu-system-x86_64"
             qemu.write_text("#!/bin/sh\nexit 99\n")
             qemu.chmod(0o755)
@@ -61,7 +63,14 @@ class NativePolicy(unittest.TestCase):
             code, variables = root / "code.fd", root / "vars.fd"
             code.touch(); variables.touch()
             bwrap = root / "bin/bwrap"
-            bwrap.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$NATIVE_CAPTURE"\n')
+            bwrap.write_text(
+                '#!/bin/sh\nprintf "%s\\n" "$@" > "$NATIVE_CAPTURE"\n'
+                'if [ -n "${NATIVE_SWAP_BIOS:-}" ]; then\n'
+                '  mv "$NATIVE_SWAP_BIOS" "$NATIVE_SWAP_BIOS.pinned"\n'
+                '  ln -s "$NATIVE_SWAP_TARGET" "$NATIVE_SWAP_BIOS"\n'
+                '  cat <&3 > "$NATIVE_CAPTURE.bios"\n'
+                'fi\n'
+            )
             bwrap.chmod(0o755)
             capture = root / "capture"
             environment = dict(os.environ, PATH=str(root / "bin") + ":" + os.environ["PATH"], NATIVE_CAPTURE=str(capture))
@@ -84,6 +93,27 @@ class NativePolicy(unittest.TestCase):
                 self.assertNotIn(str(ROOT), arguments)
                 if boot == "uefi":
                     self.assertIn("if=pflash,format=raw,snapshot=on,file=/moos/vars.fd", arguments)
+                    self.assertNotIn("-bios", arguments)
+                else:
+                    self.assertEqual(arguments[arguments.index("-bios") + 1], "/moos/bios.bin")
+                    bios_index = arguments.index("/moos/bios.bin")
+                    self.assertEqual(arguments[bios_index - 2:bios_index + 1],
+                                     ["--ro-bind-fd", "3", "/moos/bios.bin"])
+            swap_environment = dict(environment, NATIVE_SWAP_BIOS=str(bios),
+                                    NATIVE_SWAP_TARGET=str(image))
+            subprocess.run(base, env=swap_environment, check=True)
+            self.assertEqual(capture.with_suffix(".bios").read_bytes(), b"test BIOS")
+            bios.unlink()
+            bios.with_name(bios.name + ".pinned").rename(bios)
+            bios_link = bios.with_name("bios-hardlink")
+            bios_link.hardlink_to(bios)
+            self.assertEqual(subprocess.run(base, env=environment, capture_output=True).returncode, 1)
+            bios_link.unlink()
+            bios.rename(bios_link)
+            bios.symlink_to(bios_link)
+            self.assertEqual(subprocess.run(base, env=environment, capture_output=True).returncode, 1)
+            bios.unlink()
+            bios_link.rename(bios)
             subprocess.run(base + ["--network", "user"], env=environment, check=True)
             arguments = capture.read_text()
             self.assertIn("--share-net", arguments)

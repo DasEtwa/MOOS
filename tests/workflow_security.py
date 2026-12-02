@@ -119,6 +119,9 @@ class WorkflowSecurity(unittest.TestCase):
                 for path in ['scripts/check-native-installer-sandbox.py',
                              'scripts/prepare-ci-bubblewrap.sh', 'tests/qemu_smoke.py']:
                     self.assertIn(path, patterns, name)
+                self.assertIn('tests/native_*', patterns, name)
+            if name == 'native-reproducibility.yml':
+                self.assertIn('tests/native_installer_fat_order.py', patterns, name)
 
     def test_installer_sandbox_probe_runs_before_the_build(self):
         for name in ('native-installer-e2e.yml', 'native-installer-adversarial.yml'):
@@ -128,6 +131,7 @@ class WorkflowSecurity(unittest.TestCase):
             steps = re.split(r'(?m)^      - ', job)[1:]
             commands = ['sh scripts/prepare-ci-bubblewrap.sh',
                         'python3 scripts/check-native-installer-sandbox.py',
+                        'python3 tests/native_qemu_firmware.py --qemu /usr/bin/qemu-system-x86_64',
                         './scripts/build.sh --target native-installer --jobs 4']
             positions = []
             for command in commands:

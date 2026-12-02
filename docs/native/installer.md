@@ -24,6 +24,9 @@ permits only fixed private single-link 0600 regular target files in a test-owned
 exactly 512 MiB. No Host block device, symlink,
 hardlink, canonical output or source inode is a writable target. Source media
 and firmware are bound readonly; target writes stay in disposable files.
+For BIOS, the Native acceptance launchers bind the selected QEMU's
+`share/qemu/bios-256k.bin`, or the packaged SeaBIOS file when QEMU stores it
+separately, as a single readonly file. UEFI still requires explicit templates.
 The runner pins checked file inodes with O_PATH/O_NOFOLLOW and Bubblewrap's
 `--bind-fd`/`--ro-bind-fd` before sandbox setup; supporting Bubblewrap is required.
 There is no QEMU monitor, device passthrough, shared Host folder or network.

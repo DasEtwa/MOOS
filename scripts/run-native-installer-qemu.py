@@ -7,6 +7,7 @@ import re
 import stat
 
 ROOT = Path(__file__).resolve().parents[1]
+SYSTEM_BIOS = Path('/usr/share/seabios/bios-256k.bin')
 
 
 def regular(path, writable=False):
@@ -53,6 +54,18 @@ def canonical_inodes():
         if path.exists():
             info=regular(path);result.add((info.st_dev,info.st_ino))
     return result
+
+
+def bios_image(firmware):
+    # Distribution QEMU packages may place SeaBIOS outside share/qemu.
+    # Only these two fixed locations are eligible; never bind a directory.
+    for path in (firmware / 'bios-256k.bin', SYSTEM_BIOS):
+        try:
+            regular(path)
+        except FileNotFoundError:
+            continue
+        return path
+    raise ValueError('QEMU BIOS firmware missing')
 
 
 def pin_bindings(argv,canonical=None,expected_targets=None):
@@ -115,6 +128,8 @@ def command(args):
             argv += ['--ro-bind',str(path),f'/moos/{name}.fd']
     elif args.uefi_code or args.uefi_vars:
         raise ValueError('firmware options require UEFI')
+    else:
+        argv += ['--ro-bind',str(bios_image(firmware)),'/moos/bios.bin']
     argv += ['--setenv','PATH','/usr/bin:/bin','--setenv','HOME','/nonexistent','--setenv','TMPDIR','/tmp',
              '--setenv','LC_ALL','C','--setenv','LD_LIBRARY_PATH','/opt/qemu/lib',
              '--setenv','QEMU_AUDIO_DRV','none','/opt/qemu/qemu',
@@ -129,6 +144,8 @@ def command(args):
     if args.boot == 'uefi':
         argv += ['-drive','if=pflash,format=raw,readonly=on,file=/moos/code.fd',
                  '-drive','if=pflash,format=raw,snapshot=on,file=/moos/vars.fd']
+    else:
+        argv += ['-bios','/moos/bios.bin']
     return argv
 
 

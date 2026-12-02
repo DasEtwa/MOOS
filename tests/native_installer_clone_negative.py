@@ -5,8 +5,10 @@ import importlib.util
 import os
 from pathlib import Path
 import pty
+import select
 import sys
 import tempfile
+import time
 import uuid
 
 import native_boot
@@ -17,6 +19,21 @@ from native_safe_output import safe_copy_file, safe_digest
 ROOT = native_boot.ROOT
 spec = importlib.util.spec_from_file_location('n3_runner', ROOT / 'scripts/run-native-installer-qemu.py')
 runner = importlib.util.module_from_spec(spec); spec.loader.exec_module(runner)
+
+
+def wait_for_rootwait(session, timeout):
+    marker = 'Waiting for root device PARTUUID='
+    deadline = time.monotonic() + timeout
+    while marker not in session.output:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('timed out waiting for rootwait')
+        ready, _, _ = select.select([session.fd], [], [], min(remaining, 0.25))
+        if ready:
+            try:
+                session._read_available()
+            except OSError as error:
+                raise RuntimeError('QEMU closed its console') from error
 
 
 def main():
@@ -60,6 +77,14 @@ def main():
             os.execvp(argv[0], argv)
         try:
             session.read_until(r'duplicate PARTUUID=.*refusing ambiguous root', 120)
+            wait_for_rootwait(session, 15)
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([session.fd], [], [], max(0, deadline - time.monotonic()))
+                if ready:
+                    session._read_available()
+            assert session.output.count('duplicate PARTUUID=') == 1, 'duplicate root diagnostic repeated'
+            assert 'Kernel panic' not in session.output and 'Oops:' not in session.output
             assert 'MOOS Native state: DATA READY' not in session.output
             assert 'moos-native login:' not in session.output
             session.send('\x01x'); assert session.wait_for_exit(10) == 0

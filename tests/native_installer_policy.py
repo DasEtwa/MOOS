@@ -2,6 +2,7 @@
 """Executable installer Host input guards and source/build configuration policy."""
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -12,6 +13,8 @@ from unittest.mock import patch
 import native_safe_output
 import native_boot
 import native_installer
+import native_installer_clone_negative
+import native_installer_media
 from native_test_disk import DisposableDisk
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -22,6 +25,144 @@ payload=importlib.util.module_from_spec(payload_spec);payload_spec.loader.exec_m
 
 
 class InstallerPolicy(unittest.TestCase):
+    def test_media_manifest_rejects_duplicate_json_fields(self):
+        for text in ('{"schema": 2, "schema": 1}',
+                     '{"entries": [{"file": "bad", "file": "boot.img"}]}'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'duplicate'):
+                json.loads(text, object_pairs_hook=native_installer_media.unique_object)
+
+    def test_clone_rootwait_marker_across_console_reads(self):
+        session = SimpleNamespace(fd=10, output='Waiting for root device PARTU')
+        def append_remainder():
+            session.output += 'UID=abc\n'
+        session._read_available = append_remainder
+        with patch.object(native_installer_clone_negative.select, 'select',
+                          return_value=([session.fd], [], [])):
+            native_installer_clone_negative.wait_for_rootwait(session, 1)
+        self.assertIn('Waiting for root device PARTUUID=', session.output)
+
+    def test_safe_input_rejects_fifo_substitution_without_blocking(self):
+        with tempfile.TemporaryDirectory(prefix='moos-input-race-') as directory:
+            root = Path(directory)
+            source = root / 'race-source.img'
+            source.write_bytes(b'valid')
+            real_open = os.open
+            def racing_open(path, flags, *args, **kwargs):
+                if path == source.name and kwargs.get('dir_fd') is not None:
+                    self.assertTrue(flags & os.O_NONBLOCK)
+                    source.rename(root / 'original')
+                    os.mkfifo(source)
+                return real_open(path, flags, *args, **kwargs)
+            before = len(os.listdir('/proc/self/fd'))
+            with patch.object(native_safe_output.os, 'open', side_effect=racing_open):
+                with self.assertRaises(ValueError):
+                    native_safe_output.safe_digest(source, max_bytes=5, expected_size=5)
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+            source.unlink()
+            source.symlink_to('/dev/zero')
+            with self.assertRaises((ValueError, OSError)):
+                native_safe_output.safe_digest(source, max_bytes=5, expected_size=5)
+
+    def test_media_manifest_rejects_host_path_and_metadata_tricks(self):
+        entries = [dict(role=role, file=name, size=size or 1, sha256='a' * 64)
+                   for role, name, size in native_installer_media.PAYLOAD_FILES]
+        payload = dict(schema=1, version='0.1.0-dev', entries=entries)
+        self.assertEqual(native_installer_media.validated_payload_entries(payload), entries)
+        for filename in ('../outside', '/tmp/outside', 'payload/boot.img'):
+            changed = [dict(entry) for entry in entries]
+            changed[0]['file'] = filename
+            with self.subTest(filename=filename), self.assertRaises(ValueError):
+                native_installer_media.validated_payload_entries(dict(payload, entries=changed))
+        for value in (True, 0, 1, 60 * 1024 * 1024 + 1):
+            changed = [dict(entry) for entry in entries]
+            changed[0]['size'] = value
+            with self.subTest(size=value), self.assertRaises(ValueError):
+                native_installer_media.validated_payload_entries(dict(payload, entries=changed))
+        changed = [dict(entry) for entry in entries]
+        changed[0]['sha256'] = 'not-a-digest'
+        with self.assertRaises(ValueError):
+            native_installer_media.validated_payload_entries(dict(payload, entries=changed))
+        for bad in (dict(schema=1, entries=entries), dict(payload, version='bad/version'),
+                    dict(payload, unexpected=True)):
+            with self.assertRaises(ValueError):
+                native_installer_media.validated_payload_entries(bad)
+        changed = [dict(entry) for entry in entries]
+        changed[0]['unexpected'] = True
+        with self.assertRaises(ValueError):
+            native_installer_media.validated_payload_entries(dict(payload, entries=changed))
+
+    def test_media_manifest_extraction_is_bounded_before_reading(self):
+        with tempfile.TemporaryDirectory(prefix='moos-bounded-manifest-') as directory:
+            root = Path(directory)
+            fake = root / 'mcopy'
+            for length in (8192, 8193, 16384):
+                with self.subTest(length=length):
+                    fake.write_text('#!/usr/bin/python3\nimport sys\n'
+                                    f'open(sys.argv[-1], "wb").write(b"x" * {length})\n')
+                    fake.chmod(0o755)
+                    destination = root / f'manifest-{length}.json'
+                    if length == 8192:
+                        self.assertEqual(len(native_installer_media.extract_manifest(
+                            fake, root / 'image', 0, destination)), length)
+                    else:
+                        with self.assertRaises(ValueError):
+                            native_installer_media.extract_manifest(
+                                fake, root / 'image', 0, destination)
+                        self.assertLessEqual(destination.stat().st_size, 8193)
+
+    def test_bios_firmware_is_single_file_readonly_and_uefi_is_independent(self):
+        with tempfile.TemporaryDirectory(prefix='moos-native-installer-', dir='/tmp') as directory:
+            workspace = Path(directory)
+            prefix = workspace / 'qemu-dist'
+            (prefix / 'bin').mkdir(parents=True)
+            (prefix / 'lib').mkdir()
+            firmware = prefix / 'share/qemu'
+            firmware.mkdir(parents=True)
+            qemu = prefix / 'bin/qemu-system-x86_64'
+            qemu.write_bytes(b'fixture')
+            local_bios = firmware / 'bios-256k.bin'
+            local_bios.write_bytes(b'local BIOS')
+            system_bios = workspace / 'system-bios.bin'
+            system_bios.write_bytes(b'packaged BIOS')
+            source = workspace / 'source.img'
+            source.write_bytes(b'installer fixture')
+            for disk, suffix in [('a', '12345'), ('b', '67890')]:
+                image = workspace / (disk + '.img')
+                with image.open('wb') as stream:
+                    stream.truncate(512 * 1024 * 1024)
+                image.chmod(0o600)
+                (workspace / (disk + '.serial')).write_text('MOOS-N3-TARGET-' + suffix + '\n')
+            args = SimpleNamespace(workspace=workspace, image=source, qemu=qemu,
+                                   boot='bios', uefi_code=None, uefi_vars=None)
+            with patch.object(runner, 'SYSTEM_BIOS', system_bios):
+                argv = runner.command(args)
+                index = argv.index('/moos/bios.bin')
+                self.assertEqual(argv[index - 2:index + 1],
+                                 ['--ro-bind', str(local_bios), '/moos/bios.bin'])
+                self.assertEqual(argv[argv.index('-bios') + 1], '/moos/bios.bin')
+                pinned, fds = runner.pin_bindings(argv, args.canonical_inodes, args.expected_targets)
+                try:
+                    index = pinned.index('/moos/bios.bin')
+                    self.assertEqual(pinned[index - 2], '--ro-bind-fd')
+                    self.assertEqual(os.fstat(int(pinned[index - 1])).st_ino, local_bios.stat().st_ino)
+                finally:
+                    for fd in fds:
+                        os.close(fd)
+                local_bios.unlink()
+                argv = runner.command(args)
+                self.assertEqual(argv[argv.index('/moos/bios.bin') - 1], str(system_bios))
+                local_bios.symlink_to(system_bios)
+                with self.assertRaises(ValueError):
+                    runner.command(args)
+                local_bios.unlink()
+                system_bios.unlink()
+                with self.assertRaisesRegex(ValueError, 'BIOS firmware missing'):
+                    runner.command(args)
+                code, variables = workspace / 'code.fd', workspace / 'vars.fd'
+                code.write_bytes(b'code'); variables.write_bytes(b'vars')
+                args.boot, args.uefi_code, args.uefi_vars = 'uefi', code, variables
+                self.assertNotIn('-bios', runner.command(args))
+
     def test_installed_probes_forward_explicit_qemu_and_firmware(self):
         calls = []
 
