@@ -888,27 +888,21 @@ private final class TestConnection: MOOSGatewayConnection, @unchecked Sendable {
     }
 
     var sentFrames: [Data] {
-        lock.lock()
-        defer { lock.unlock() }
-        return recordedFrames
+        lock.withLock { recordedFrames }
     }
 
     var closeCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return closes
+        lock.withLock { closes }
     }
 
     func sendFrame(_ frame: Data) async throws {
-        lock.lock()
-        recordedFrames.append(frame)
-        lock.unlock()
+        lock.withLock { recordedFrames.append(frame) }
     }
 
     func receiveFrame(maximumFrameBytes: Int) async throws -> Data {
-        lock.lock()
-        let response = frames.isEmpty ? .failure(.unreachable) : frames.removeFirst()
-        lock.unlock()
+        let response: Result<String, TestConnectionError> = lock.withLock {
+            frames.isEmpty ? .failure(.unreachable) : frames.removeFirst()
+        }
         let data = Data(try response.get().utf8)
         guard data.count <= maximumFrameBytes else {
             throw TestConnectionError.unreachable
@@ -917,9 +911,7 @@ private final class TestConnection: MOOSGatewayConnection, @unchecked Sendable {
     }
 
     func close() async {
-        lock.lock()
-        closes += 1
-        lock.unlock()
+        lock.withLock { closes += 1 }
     }
 }
 
@@ -937,16 +929,14 @@ private final class TestConnector: MOOSConnectionConnecting, @unchecked Sendable
     }
 
     var connectionAttempts: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return attempts
+        lock.withLock { attempts }
     }
 
     func connect(to host: HostConfiguration) async throws -> any MOOSGatewayConnection {
-        lock.lock()
-        attempts += 1
-        let result = results.isEmpty ? .failure(.unreachable) : results.removeFirst()
-        lock.unlock()
+        let result: Result<TestConnection, TestConnectionError> = lock.withLock {
+            attempts += 1
+            return results.isEmpty ? .failure(.unreachable) : results.removeFirst()
+        }
         return try result.get()
     }
 }
