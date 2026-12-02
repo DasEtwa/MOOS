@@ -1,0 +1,80 @@
+name: Native reproducibility
+
+on:
+  pull_request:
+    paths: ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'native/installer/**', 'configs/**', 'scripts/build.sh', 'scripts/prepare-buildroot-tree.sh', 'scripts/clean-buildroot-git-cache.sh', 'scripts/validate-release-rootfs.py', 'scripts/native-*', 'system/overlay/**', 'system/native/**', 'system/native-installer/**', 'patches/**', 'tests/native_installer_fat_order.py', '.github/workflows/native-reproducibility.yml']
+  schedule:
+    - cron: '41 4 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clean-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install clean-build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential bc bison cpio file flex git libelf-dev libncurses-dev python3 rsync unzip util-linux wget
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+      - name: Build in a fresh runner
+        run: ./scripts/build.sh --target native-installer --jobs 4
+      - name: Verify installer FAT ordering and contents
+        run: python3 tests/native_installer_fat_order.py
+      - name: Record reproducible artifact hashes
+        run: |
+          sha256sum \
+            output/native/images/moos-native-x86_64.img \
+            output/native-installer/images/moos-native-installer-x86_64.img \
+            output/native-installer/images/rootfs.cpio.gz \
+            output/native-installer/images/payload/manifest.json \
+            output/native-installer/images/bzImage \
+            output/native-installer/images/boot.img \
+            output/native-installer/images/grub.img \
+            output/native-installer/images/installer-grub.cfg \
+            output/native-installer/images/efi-part/EFI/BOOT/bootx64.efi \
+            output/native-installer/images/installer-boot.vfat > native-hashes.txt
+          # Keep the whole-image gate above and locate any mismatch without
+          # uploading the installer image itself.
+          set -o pipefail
+          test "$(stat -c %s output/native-installer/images/moos-native-installer-x86_64.img)" -eq 137363456
+          for region in header bios fat backup; do
+            case "$region" in
+              header) offset=0; length=1 ;;
+              bios) offset=1; length=1 ;;
+              fat) offset=2; length=128 ;;
+              backup) offset=130; length=1 ;;
+            esac
+            digest=$(dd if=output/native-installer/images/moos-native-installer-x86_64.img \
+              bs=1M skip="$offset" count="$length" status=none | sha256sum)
+            printf '%s  installer-region-%s\n' "${digest%% *}" "$region" >> native-hashes.txt
+          done
+          cat native-hashes.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-hashes-${{ matrix.build }}
+          path: native-hashes.txt
+          if-no-files-found: error
+          retention-days: 7
+  compare:
+    needs: clean-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-hashes-*
+          path: hashes
+      - name: Require byte-identical independent outputs
+        run: diff -u hashes/native-hashes-1/native-hashes.txt hashes/native-hashes-2/native-hashes.txt

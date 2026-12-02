@@ -62,10 +62,30 @@ LIB=$(CDPATH= cd -- "$QEMU_DIR/../lib" && pwd)
 SHARE="$QEMU_DIR/../share/qemu"
 [ -d "$SHARE" ] || SHARE=/usr/share/qemu
 [ -d "$SHARE" ] || { echo 'error: QEMU firmware directory missing' >&2; exit 1; }
+BIOS=''
 if [ "$BOOT" = uefi ]; then
     [ -f "$CODE" ] && [ -f "$VARS" ] || { echo 'error: UEFI requires explicit OVMF code and variable template files' >&2; exit 2; }
 elif [ -n "$CODE$VARS" ]; then
     echo 'error: UEFI firmware options require --boot uefi' >&2; exit 2
+else
+    BIOS="$SHARE/bios-256k.bin"
+    if [ ! -e "$BIOS" ] && [ ! -L "$BIOS" ]; then BIOS=/usr/share/seabios/bios-256k.bin; fi
+    if [ ! -f "$BIOS" ] || [ -L "$BIOS" ] || [ "$(stat -c %h "$BIOS")" != 1 ]; then
+        echo 'error: QEMU BIOS firmware must be a single-link regular file' >&2; exit 1
+    fi
+    # Pin the validated inode before Bubblewrap consumes it; a later pathname
+    # swap must not change the file exposed to the guest.
+    exec 3< "$BIOS"
+    bios_fd_identity=$(stat -Lc '%d:%i:%h' /proc/self/fd/3)
+    bios_path_identity=$(stat -c '%d:%i:%h' "$BIOS")
+    if [ ! -f /proc/self/fd/3 ] || [ -L "$BIOS" ] ||
+        [ "$bios_fd_identity" != "$bios_path_identity" ]; then
+        echo 'error: QEMU BIOS firmware changed while opening' >&2; exit 1
+    fi
+    case "$bios_fd_identity" in
+        *:1) ;;
+        *) echo 'error: QEMU BIOS firmware must have one link' >&2; exit 1 ;;
+    esac
 fi
 if [ "$DRY_RUN" -eq 1 ]; then
     printf 'boot: %s (disk/GRUB; no direct kernel)\nnetwork: %s\n' "$BOOT" "$NETWORK"
@@ -81,7 +101,7 @@ fi
 [ "$(id -u)" -ne 0 ] || { echo 'error: Native QEMU requires an unprivileged user' >&2; exit 2; }
 command -v bwrap >/dev/null 2>&1 || { echo 'error: bubblewrap required' >&2; exit 1; }
 # Positional arguments hold only fixed internal options and quoted file paths.
-set -- --unshare-all --die-with-parent --new-session --clearenv --uid 65534 --gid 65534
+set -- --unshare-all --unshare-cgroup --die-with-parent --new-session --clearenv --uid 65534 --gid 65534
 if [ "$NETWORK" = user ]; then set -- "$@" --share-net; fi
 set -- "$@" --dev /dev --proc /proc --size 134217728 --tmpfs /tmp --chmod 1777 /tmp \
     --dir /var --size 134217728 --tmpfs /var/tmp --chmod 1777 /var/tmp \
@@ -101,6 +121,8 @@ fi
 if [ "$NETWORK" = user ]; then set -- "$@" --ro-bind-try /etc/resolv.conf /etc/resolv.conf; fi
 if [ "$BOOT" = uefi ]; then
     set -- "$@" --ro-bind "$CODE" /moos/code.fd --ro-bind "$VARS" /moos/vars.fd
+else
+    set -- "$@" --ro-bind-fd 3 /moos/bios.bin
 fi
 set -- "$@" --setenv PATH /usr/bin:/bin --setenv HOME /nonexistent --setenv TMPDIR /tmp \
     --setenv LC_ALL C --setenv QEMU_AUDIO_DRV none /opt/moos-qemu/bin/qemu \
@@ -111,6 +133,8 @@ set -- "$@" --setenv PATH /usr/bin:/bin --setenv HOME /nonexistent --setenv TMPD
 if [ "$BOOT" = uefi ]; then
     set -- "$@" -drive if=pflash,format=raw,readonly=on,file=/moos/code.fd \
         -drive if=pflash,format=raw,snapshot=on,file=/moos/vars.fd
+else
+    set -- "$@" -bios /moos/bios.bin
 fi
 if [ "$NETWORK" = user ]; then
     set -- "$@" -netdev user,id=native-net -device virtio-net-pci,netdev=native-net

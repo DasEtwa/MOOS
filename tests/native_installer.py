@@ -16,6 +16,7 @@ import native_disk
 from native_test_disk import DisposableDisk
 import native_persistence
 import qemu_smoke
+from native_safe_output import ensure_directory, safe_copy_file, safe_write_text
 
 ROOT=native_boot.ROOT
 RUNNER=ROOT/'scripts/run-native-installer-qemu.py'
@@ -38,6 +39,11 @@ class InstallerSession(qemu_smoke.QemuSession):
         return self.read_until(r'installer> ',300)
 
 
+def boot_probe(probe, args):
+    return probe.boot(boot=args.boot, qemu=args.qemu,
+                      code=args.uefi_code, variables=args.uefi_vars)
+
+
 def boot_installed(image, firmware):
     parts=native_disk.read_gpt(image,installed=True)
     debugfs=ROOT/'output/native/host/sbin/debugfs'
@@ -57,6 +63,9 @@ def boot_installed(image, firmware):
         session.send('\n');denial=session.read_until(r'moos-native login:\s*',15)
         assert not re.search(r'\n#\s*$',denial,re.MULTILINE)
         session.send('\x01x');assert session.wait_for_exit(10)==0
+    except Exception:
+        print('installed-system console tail:', session.output[-6000:], file=sys.stderr)
+        raise
     finally:
         session.close()
     assert native_boot.digest(image)==before
@@ -68,8 +77,10 @@ def main():
     parser.add_argument('--uefi-code',type=Path)
     parser.add_argument('--uefi-vars',type=Path)
     parser.add_argument('--image',type=Path,default=ROOT/'output/native-installer/images/moos-native-installer-x86_64.img')
+    parser.add_argument('--qemu',type=Path)
     args=parser.parse_args()
     firmware=['--boot',args.boot]
+    if args.qemu: firmware += ['--qemu',str(args.qemu)]
     if args.boot=='uefi':
         if not args.uefi_code or not args.uefi_vars: parser.error('UEFI firmware required')
         firmware += ['--uefi-code',str(args.uefi_code),'--uefi-vars',str(args.uefi_vars)]
@@ -132,8 +143,7 @@ def main():
             # Existing offline bounded probe/marker mechanism on private copies.
             with DisposableDisk(a,ROOT/'output/native/host/sbin/debugfs',installed=True) as probe:
                 probe.install_probe()
-                options=dict(boot=args.boot,code=args.uefi_code,variables=args.uefi_vars)
-                identity=native_persistence.ready(probe.boot(**options))
+                identity=native_persistence.ready(boot_probe(probe,args))
                 marker=probe.workspace/'marker'
                 marker.write_text('native-n3-preserve-marker\n')
                 probe.edit_fs('DATA',[f'write {marker} /config/persistence-marker','set_inode_field /config/persistence-marker mode 0100600'])
@@ -159,17 +169,19 @@ def main():
             assert native_boot.digest(b)==b_before
             boot_installed(a,firmware)
             with DisposableDisk(a,ROOT/'output/native/host/sbin/debugfs',installed=True) as probe:
-                probe.install_probe();output=probe.boot(**options)
+                probe.install_probe();output=boot_probe(probe,args)
                 assert native_persistence.ready(output)==identity
                 qemu_smoke.require('MOOS_N2_TEST_MARKER=native-n3-preserve-marker',output,'preserved marker')
             # Retain acceptance logs/images as generated artifacts only.
             result=ROOT/'output/native-installer/acceptance'/args.boot
-            result.mkdir(parents=True,exist_ok=True)
-            for path in [a,workspace/'install-console.log',workspace/'preserve-console.log']:
-                shutil.copyfile(path,result/path.name)
+            ensure_directory(result)
+            safe_copy_file(a,result/'a.img',max_bytes=512*native_disk.MIB,
+                           expected_size=512*native_disk.MIB)
+            for path in [workspace/'install-console.log',workspace/'preserve-console.log']:
+                safe_copy_file(path,result/path.name,max_bytes=4*1024*1024)
             with a.open('rb') as stream:
                 stream.seek(512+56);disk_guid=str(uuid.UUID(bytes_le=stream.read(16)))
-            (result/'identities.json').write_text(json.dumps(dict(disk_guid=disk_guid,installation_id=identity,partitions=[str(p.identity) for p in parts]),indent=2)+'\n')
+            safe_write_text(result/'identities.json',json.dumps(dict(disk_guid=disk_guid,installation_id=identity,partitions=[str(p.identity) for p in parts]),indent=2)+'\n',max_bytes=8192)
         assert all(native_boot.digest(p)==d for p,d in backing.items())
         print(f'N3 {args.boot}: PASS installer -> fresh installed boot; source/unrelated unchanged; stale plan rejected; DATA reinstall preserved')
         return 0
