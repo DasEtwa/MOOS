@@ -275,6 +275,19 @@ class BuildrootPolicy(unittest.TestCase):
                 for relative in ('usr/bin', 'boot/grub', 'etc', 'lib'):
                     (target_dir / relative).mkdir(parents=True, exist_ok=True)
                 (target_dir / 'etc/shadow').write_text('root:!:locked fixture\n')
+                modinfo = {
+                    target_dir / f'lib/grub/{directory}/modinfo.sh': (cpu, platform)
+                    for directory, cpu, platform in (
+                        ('i386-pc', 'i386', 'pc'), ('x86_64-efi', 'x86_64', 'efi')
+                    )
+                }
+                for path, (cpu, platform) in modinfo.items():
+                    path.parent.mkdir(parents=True)
+                    path.write_text(
+                        f'grub_modinfo_target_cpu={cpu}\n'
+                        f'grub_modinfo_platform={platform}\n'
+                        f"grub_target_cc='{ROOT}/output/native/host/bin/mock-cc'\n"
+                    )
                 if include_target_libc:
                     (target_dir / 'lib/libc.so.6').write_text('mock target libc\n')
                 build_dir = root / 'build dir'
@@ -306,9 +319,10 @@ class BuildrootPolicy(unittest.TestCase):
                     cargo_log.read_text() if cargo_log.exists() else None,
                     copied,
                     str(fake_bin / 'cc'),
+                    {path.parent.name: path.read_text() for path in modinfo},
                 )
 
-        accepted, cargo_env, copied, mock_linker = run_case()
+        accepted, cargo_env, copied, mock_linker, metadata = run_case()
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
         self.assertIsNotNone(cargo_env)
         self.assertIn('MAKEFLAGS=<>', cargo_env)
@@ -317,6 +331,15 @@ class BuildrootPolicy(unittest.TestCase):
         self.assertIn('CARGO_MAKEFLAGS=<>', cargo_env)
         self.assertIn(f'LINKER=<{mock_linker}>', cargo_env)
         self.assertTrue(copied)
+        for directory, cpu, platform in (
+            ('i386-pc', 'i386', 'pc'), ('x86_64-efi', 'x86_64', 'efi')
+        ):
+            self.assertEqual(
+                metadata[directory],
+                f'grub_modinfo_target_cpu={cpu}\n'
+                f'grub_modinfo_platform={platform}\n'
+                "grub_target_cc='/moos/source/output/native/host/bin/mock-cc'\n",
+            )
 
         rejected_cases = (
             {'host_glibc': '2.39', 'target_versions': 'GLIBC_2.2.5\nGLIBC_2.35'},
@@ -326,7 +349,7 @@ class BuildrootPolicy(unittest.TestCase):
         )
         for case in rejected_cases:
             with self.subTest(case=case):
-                result, cargo_env, _, _ = run_case(**case)
+                result, cargo_env, _, _, _ = run_case(**case)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIsNone(cargo_env, 'Cargo must not run when ABI compatibility is unknown')
 
