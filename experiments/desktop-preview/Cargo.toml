@@ -1,0 +1,17 @@
+[package]
+name = "moos-desktop-preview"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+license = "GPL-3.0-only"
+publish = false
+
+# Deliberately separate from the MOOS production workspace and boot image.
+[workspace]
+resolver = "3"
+
+[dependencies]
+oxide-gui = { git = "https://github.com/DasEtwa/OxideGUI.git", rev = "0da43d53ba63408a66148d9862605031f42c8693" }
+
+[lints.rust]
+unsafe_code = "forbid"
