@@ -2,8 +2,8 @@
 
 set -eu
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-MOOS_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+MOOS_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 BUILDROOT_DIR="$MOOS_ROOT/buildroot"
 OUTPUT_DIR="$MOOS_ROOT/output"
 HOST_TOOLS_DIR="$MOOS_ROOT/host-tools"
@@ -13,13 +13,16 @@ BUILDROOT_REPO='https://github.com/buildroot/buildroot.git'
 BUILDROOT_RELEASE='2026.05.1'
 BUILDROOT_REF='cb857ba4c87a93e5265a9e4a3f32071abf39e14a'
 BUILDROOT_PATCH_DIR="$MOOS_ROOT/patches/buildroot"
+# Buildroot honors this environment override, so pin it to the inspected cache.
+BR2_DL_DIR="$BUILDROOT_DIR/dl"
+export BR2_DL_DIR
 JOBS=4
 PROFILE='release'
 TARGET='personal'
 
 usage() {
     cat <<'EOF'
-Usage: scripts/build.sh [JOBS] [--target personal|native] [--profile development|release] [--jobs JOBS]
+Usage: scripts/build.sh [JOBS] [--target personal|native|native-installer] [--profile development|release] [--jobs JOBS]
 
 The default release profile disables password-based root login and verifies the
 final rootfs image before returning success. The development profile must be
@@ -75,7 +78,7 @@ case "$PROFILE" in
 esac
 case "$TARGET" in
     personal) ;;
-    native)
+    native|native-installer)
         [ "$PROFILE" = 'release' ] || {
             echo 'error: Native supports only the locked release profile' >&2
             exit 2
@@ -86,13 +89,19 @@ case "$TARGET" in
         }
         CONFIG_FILE="$MOOS_ROOT/configs/moos_native_x86_64_defconfig"
         OUTPUT_DIR="$MOOS_ROOT/output/native"
+        if [ "$TARGET" = native-installer ]; then
+            # Core payload is independently built/validated before media generation.
+            "$SCRIPT_DIR/build.sh" --target native --jobs "$JOBS"
+            CONFIG_FILE="$MOOS_ROOT/configs/moos_native_installer_x86_64_defconfig"
+            OUTPUT_DIR="$MOOS_ROOT/output/native-installer"
+        fi
         # Fixed N1 baseline epoch; callers may select another recorded build epoch.
         SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1790812800}
         E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH
         TZ=UTC
         export SOURCE_DATE_EPOCH E2FSPROGS_FAKE_TIME TZ
         ;;
-    *) echo 'error: --target must be personal or native' >&2; exit 2 ;;
+    *) echo 'error: --target must be personal, native or native-installer' >&2; exit 2 ;;
 esac
 case "$JOBS" in
     ''|*[!0-9]*) echo 'error: jobs must be a positive integer' >&2; exit 2 ;;
@@ -127,18 +136,18 @@ if [ "$current_ref" != "$BUILDROOT_REF" ]; then
     git -C "$BUILDROOT_DIR" checkout --detach "$BUILDROOT_REF"
 fi
 
-for buildroot_patch in "$BUILDROOT_PATCH_DIR"/*.patch; do
-    [ -f "$buildroot_patch" ] || continue
-    if git -C "$BUILDROOT_DIR" apply --reverse --check "$buildroot_patch" \
-        >/dev/null 2>&1; then
-        continue
+"$SCRIPT_DIR/prepare-buildroot-tree.sh" "$BUILDROOT_DIR" "$BUILDROOT_PATCH_DIR"
+
+cleanup_buildroot_git_cache() {
+    cleanup_status=$?
+    trap - 0
+    if ! sh "$SCRIPT_DIR/clean-buildroot-git-cache.sh" "$BUILDROOT_DIR"; then
+        echo 'error: failed to remove Buildroot Git cache' >&2
+        [ "$cleanup_status" -ne 0 ] || cleanup_status=1
     fi
-    git -C "$BUILDROOT_DIR" apply --check "$buildroot_patch" || {
-        echo "error: Buildroot patch cannot be applied: $buildroot_patch" >&2
-        exit 1
-    }
-    git -C "$BUILDROOT_DIR" apply "$buildroot_patch"
-done
+    exit "$cleanup_status"
+}
+trap cleanup_buildroot_git_cache 0
 
 mkdir -p "$HOST_TOOLS_DIR" "$OUTPUT_DIR"
 
@@ -163,7 +172,9 @@ make -C "$BUILDROOT_DIR" \
 echo "Building MOOS with $JOBS parallel jobs"
 make -C "$BUILDROOT_DIR" O="$OUTPUT_DIR" -j"$JOBS"
 
-if [ "$PROFILE" = 'release' ]; then
+if [ "$TARGET" = native-installer ]; then
+    echo 'Installer media built; runtime acceptance and payload integrity are separate gates.'
+elif [ "$PROFILE" = 'release' ]; then
     "$MOOS_ROOT/scripts/validate-release-rootfs.py" \
         --debugfs "$OUTPUT_DIR/host/sbin/debugfs" \
         --rootfs-image "$OUTPUT_DIR/images/rootfs.ext2"
