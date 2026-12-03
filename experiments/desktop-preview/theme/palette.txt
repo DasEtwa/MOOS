@@ -1,0 +1,9 @@
+# sRGB colors, RRGGBB
+background=000000
+panel=151517
+border=27272B
+border_strong=45454C
+hover=242428
+ink=F0F0F2
+muted=A3A3AA
+accent=7DD597
