@@ -7,18 +7,58 @@ the mobile MVP is built around one Personal MOOS system.
 
 ## Verified foundation
 
-The separate Native sequence is defined in [NATIVE.md](NATIVE.md): N0, N1,
+The separate Native sequence is defined in [Native architecture](docs/native/README.md): N0, N1,
 N2, N3, N4, P1, P2, U1, U2, H1, H2, W1, M1. This does not reorder or redefine
 the historical Personal/mobile slices below. N0 defines the backend-neutral
 contract; N1 adds only the release disk/bootloader foundation. N2 persistence
-and recovery must precede a Native installer. Native acceptance evidence is
-recorded separately in [NATIVE_ACCEPTANCE.md](NATIVE_ACCEPTANCE.md).
+and recovery semantics must precede a Native installer. Native evidence is
+recorded separately in [N1 acceptance](docs/native/acceptance/N1.md) and
+[N2 acceptance](docs/native/acceptance/N2.md).
 
 Native N0/N1 status: complete on the Native work branch. Observed acceptance:
 full Windows/WSL2 build, QEMU BIOS and UEFI disk boot, serial identity/version,
 DHCP, locked release-root rejection, clean emulator termination, non-bootable
 disk rejection and identical repeated image generation. Physical hardware,
-installer, persistence/recovery, packages and A/B remain NOT VERIFIED/deferred.
+installer, packages, full recovery and A/B remain NOT VERIFIED/deferred.
+
+Native N2 status: tested on `codex/moos-native-n2`, stacked on open PR #43
+head `a47ef206877c0420824f9505e80aa2db08550131`; not merged production truth.
+Observed: complete unprivileged Windows/WSL2 Buildroot build, repeated byte-equal
+generation, GPT BIOS/UEFI disk boot, serial/DHCP and locked-root rejection.
+DATA mounts at `/var/lib/moos`; random local installation identity and marker
+survive reboot and SYSTEM_A refresh in both boot modes. Fresh copies receive
+different identities. Ten real DATA failure cases block state readonly without
+formatting/replacing identity, including malformed encoding and post-rw failure.
+SYSTEM_B is empty/reserved, not A/B functionality. Independent source review has
+no remaining blocking findings; Personal/terminal/Host/Protocol regressions pass.
+N2 establishes a tested system/DATA contract, not production installation readiness.
+Physical hardware, installer, installed multi-disk identities, full recovery,
+signed Native provenance, packages/Store/security update service and A/B remain
+NOT VERIFIED/deferred in N2. N3 adds its separate restricted installer below;
+N2's dated acceptance is not rewritten by that later work.
+
+Native N3 status: open [PR #45](https://github.com/DasEtwa/MOOS/pull/45),
+tested on `codex/moos-native-n3-installer`, stacked on open
+PR #44 head `0816d1837bcecfd7592d450fabc5b9ff4d7e5d33`; not merged
+production truth. See [installer contract](docs/native/installer.md) and
+[N3 acceptance](docs/native/acceptance/N3.md). Complete Windows/WSL2 Core and
+installer builds pass; repeated generation is byte-equal. The 131 MiB offline
+raw media boots through BIOS/UEFI GRUB into a local Rust installer. Only marked
+QEMU virtio test targets are eligible. Typed plans, independent digest-bound
+erase/preserve confirmation, target revalidation and final written-Core checks
+precede COMPLETE. Two fresh installs receive unique GPT and installation IDs;
+both boot with DATA READY and actual blank-root rejection. BIOS/UEFI also boot
+the selected second of two installed disks. Preserve reinstall retains the
+entire DATA hash, installation ID, marker and GPT IDs in both modes. Source,
+firmware and unrelated disk stay unchanged; corrupt payload/state/layout and
+stale layout plans fail closed. Interruption never reports COMPLETE.
+Personal/Host/Protocol/Gateway/source-iOS regressions and Rust checks pass.
+Final independent source/evidence review passed without remaining blockers.
+Gateway and Host/guest policy CI passed for the reviewed implementation head.
+Physical installation, live hotplug, power-loss recovery, signed Native
+provenance, Secure Boot, ISO, packages/Store, A/B and security update service
+remain NOT VERIFIED/deferred. Next scope: N4 typed local/app-assisted setup
+and first boot, preserving installer safety authority and the hardware gate.
 
 Complete before this roadmap: Buildroot x86_64 Linux 6.18.43 LTS, BusyBox 1.38.0,
 QEMU boot/login/networking, MOOS utilities, reboot/poweroff smoke tests,
